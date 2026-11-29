@@ -1,0 +1,6 @@
+{
+  "name": "Farming Script Builder",
+  "description": "Interactive feature configurator that dynamically builds modular farming and automation script strings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
