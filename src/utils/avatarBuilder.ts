@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  AssShape,
   BodyType,
   CucumberShape,
   FinishType,
@@ -19,6 +20,11 @@ import {
   sampleRegionColor,
 } from './robloxAssets';
 import { AvatarTextureBundle } from './shirtTextures';
+import {
+  buildClothing3DRig,
+  Clothing3DHandles,
+  ClothingAnchorMetrics,
+} from './clothingBuilder';
 
 export interface PropRigSide {
   side: 'left' | 'right';
@@ -26,6 +32,10 @@ export interface PropRigSide {
   swingGroup: THREE.Group;
   melonMesh: THREE.Mesh;
   basePositions: Float32Array;
+  clothInnerMesh: THREE.Mesh;
+  clothInnerBasePositions: Float32Array;
+  clothOuterMesh: THREE.Mesh;
+  clothOuterBasePositions: Float32Array;
   stemGroup: THREE.Group;
   gizmoGroup: THREE.Group;
   coneMesh: THREE.Mesh;
@@ -42,6 +52,10 @@ export interface CucumberRigHandle {
   basePositions: Float32Array;
   outlineMesh: THREE.Mesh;
   calyxMesh: THREE.Mesh;
+  bulgeGroup: THREE.Group;
+  bulgeMesh: THREE.Mesh;
+  bulgeOutlineMesh: THREE.Mesh;
+  bulgeHitProxy: THREE.Mesh;
   gizmoGroup: THREE.Group;
   coneMesh: THREE.Mesh;
   tetherLine: THREE.Line;
@@ -49,11 +63,62 @@ export interface CucumberRigHandle {
   hitProxy: THREE.Mesh;
 }
 
+export interface AssRigSide {
+  side: 'left' | 'right';
+  anchorGroup: THREE.Group;
+  swingGroup: THREE.Group;
+  cheekMesh: THREE.Mesh;
+  basePositions: Float32Array;
+  clothMesh: THREE.Mesh;
+  clothBasePositions: Float32Array;
+  hitProxy: THREE.Mesh;
+}
+
+export interface SoftBodyTorsoMeshBundle {
+  torsoMesh: THREE.Mesh;
+  torsoTopShell: THREE.Mesh;
+  torsoOuterShell?: THREE.Mesh | null;
+  torsoOutlineMesh?: THREE.Mesh | null;
+  basePositionsTorso: Float32Array;
+  basePositionsTop: Float32Array;
+  basePositionsOuter?: Float32Array | null;
+  basePositionsOutline?: Float32Array | null;
+}
+
+export interface SoftBodyDeformParams {
+  time: number;
+  dt: number;
+  leftDispX: number;
+  leftDispY: number;
+  leftDispZ: number;
+  leftThetaX: number;
+  leftThetaZ: number;
+  leftSquashXZ: number;
+  leftSquashY: number;
+  rightDispX: number;
+  rightDispY: number;
+  rightDispZ: number;
+  rightThetaX: number;
+  rightThetaZ: number;
+  rightSquashXZ: number;
+  rightSquashY: number;
+  assLeftDispY: number;
+  assLeftDispZ: number;
+  assRightDispY: number;
+  assRightDispZ: number;
+  breatheAmt: number;
+  chestScale: number;
+  showChest: boolean;
+  showAss: boolean;
+  assScale: number;
+}
+
 export interface AvatarRigHandles {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   torsoGroup: THREE.Group;
   torsoMesh: THREE.Mesh;
+  softBodyTorso?: SoftBodyTorsoMeshBundle;
   waistBeltMesh: THREE.Mesh;
   headGroup: THREE.Group;
   hairGroup: THREE.Group;
@@ -67,24 +132,36 @@ export interface AvatarRigHandles {
   rightKnee: THREE.Group;
   leftProp: PropRigSide;
   rightProp: PropRigSide;
+  assLeft: AssRigSide;
+  assRight: AssRigSide;
   cucumberProp: CucumberRigHandle;
   skirtMesh: THREE.Mesh;
   skirtMaterial: THREE.MeshStandardMaterial;
   propMaterial: THREE.MeshPhysicalMaterial;
+  propClothInnerMaterial: THREE.MeshPhysicalMaterial;
+  propClothOuterMaterial: THREE.MeshPhysicalMaterial;
+  assMaterial: THREE.MeshPhysicalMaterial;
+  assClothLeftMaterial: THREE.MeshPhysicalMaterial;
+  assClothRightMaterial: THREE.MeshPhysicalMaterial;
   stemMaterial: THREE.MeshStandardMaterial;
   skinMaterial: THREE.MeshStandardMaterial;
   cucumberMaterial: THREE.MeshStandardMaterial;
+  bulgeMaterial: THREE.MeshStandardMaterial;
+  clothing3D: Clothing3DHandles;
   outlineMeshes: THREE.Mesh[];
   hasGear: boolean;
   propBounds: {
     torsoW: number;
     torsoH: number;
+    torsoCenterY: number;
     chestFrontZ: number;
     chestYOffset: number;
     chestXScale: number;
     propScaleFactor: number;
     pelvisY: number;
     pelvisZ: number;
+    pelvisBackY: number;
+    pelvisBackZ: number;
     worldTorsoY: number;
   };
   dispose: () => void;
@@ -179,7 +256,10 @@ export function createSkaterSkirtGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createTorsoGeometry(bodyType: BodyType): THREE.BufferGeometry {
+export function createTorsoGeometry(
+  bodyType: BodyType,
+  config?: StudioConfig
+): THREE.BufferGeometry {
   if (bodyType === 'blocky') {
     const halfW = 1.0;
     const halfH = 1.0;
@@ -227,28 +307,122 @@ function createTorsoGeometry(bodyType: BodyType): THREE.BufferGeometry {
     return geo;
   }
 
-  // 'woman': Sculpted Girl Torso (broad shoulders -> pinched waist -> hip flare)
-  const halfW = 0.96;
+  // 'woman' | 'womanBlocky': Fully Integrated Sculpted Female Torso (matching reference IMG_5148)
+  const halfW = 0.98;
   const halfH = 1.0;
   const halfD = 0.51;
-  const geo = new THREE.BoxGeometry(halfW * 2, halfH * 2, halfD * 2, 16, 22, 12);
+  const segX = 44;
+  const segY = 52;
+  const segZ = 32;
+  const geo = new THREE.BoxGeometry(halfW * 2, halfH * 2, halfD * 2, segX, segY, segZ);
   const pos = geo.attributes.position;
+
+  const showChest = config ? config.showChest : true;
+  const breastScale = showChest ? (config?.scale ?? 1.0) : 0;
+  const breastSag = config?.sag ?? 0;
+  const breastShape = config?.shape ?? 'plump';
+  const breastOffX = config?.offsetX ?? 0;
+  const breastOffY = config?.offsetY ?? 0;
+  const breastOffZ = config?.offsetZ ?? 0;
+
+  const showAss = config ? config.showAss : true;
+  const assScale = showAss ? (config?.assScale ?? 1.0) : 0;
+  const assSag = config?.assSag ?? 0;
+  const assOffX = config?.assOffsetX ?? 0;
+  const assOffY = config?.assOffsetY ?? 0;
+  const assOffZ = config?.assOffsetZ ?? 0;
+
+  const chestPeakX = 0.41 + breastOffX * 0.16;
+  const chestPeakY = -0.04 + breastOffY * 0.22;
+  const assPeakX = 0.40 + assOffX * 0.16;
+  const assPeakY = -0.48 + assOffY * 0.20;
 
   for (let i = 0; i < pos.count; i++) {
     const nx = pos.getX(i) / halfW;
     const ny = pos.getY(i) / halfH;
     const nz = pos.getZ(i) / halfD;
 
-    const [rx, ry, rz] = roundNormalizedBox(nx, ny, nz, 0.24, 0.12);
-    const waistBell = Math.exp(-Math.pow((ry + 0.34) / 0.48, 2));
+    const [rx, ry, rz] = roundNormalizedBox(nx, ny, nz, 0.22, 0.12);
+
+    // Hourglass waist curve and hip flare
+    const waistBell = Math.exp(-Math.pow((ry + 0.35) / 0.44, 2));
     const hipFlare = smoothstep(-0.35, -1.0, ry) * 0.14;
-    const shoulderRound = smoothstep(0.65, 1.0, ry) * 0.04;
+    const shoulderRound = smoothstep(0.68, 1.0, ry) * 0.04;
+    const widthFactor = 1.0 - 0.20 * waistBell + hipFlare - shoulderRound;
+    const depthBase = 0.98 - 0.14 * waistBell + hipFlare * 0.65;
 
-    const widthFactor = 1.0 - 0.23 * waistBell + hipFlare - shoulderRound;
-    const chestFullness = Math.exp(-Math.pow((ry - 0.24) / 0.52, 2)) * 0.06;
-    const depthFactor = 0.98 - 0.14 * waistBell + chestFullness + hipFlare * 0.65;
+    let x = rx * halfW * widthFactor;
+    let y = ry * halfH;
+    let z = rz * halfD * depthBase;
 
-    pos.setXYZ(i, rx * halfW * widthFactor, ry * halfH, rz * halfD * depthFactor);
+    // 1. Fully Integrated Breasts on Front (+Z face)
+    if (breastScale > 0.02 && rz > -0.15 && ry > -0.75 && ry < 0.85) {
+      const dxL = (x - chestPeakX) / 0.45;
+      const dxR = (x + chestPeakX) / 0.45;
+      const dyBase = ry - chestPeakY;
+      const effectiveDy = dyBase + (dyBase < 0 ? breastSag * 0.14 : -breastSag * 0.06);
+      const dyUpper = effectiveDy / 0.54;
+      const dyLower = effectiveDy / (breastShape === 'plump' ? 0.38 : 0.42);
+      const dy = effectiveDy >= 0 ? dyUpper : dyLower;
+
+      const distSqL = dxL * dxL + dy * dy;
+      const distSqR = dxR * dxR + dy * dy;
+
+      const moundL = Math.max(0, 1 - distSqL);
+      const moundR = Math.max(0, 1 - distSqR);
+
+      // Deep, eye-pleasing cleavage cleft down center (x = 0)
+      const cleftValley = smoothstep(0.01, 0.24, Math.abs(x));
+      const cleftMod = 0.34 + 0.66 * cleftValley;
+
+      let fullnessExponent = 1.30;
+      if (breastShape === 'pointed') fullnessExponent = 1.65;
+      else if (breastShape === 'sphere') fullnessExponent = 1.35;
+      else if (breastShape === 'plump') fullnessExponent = 1.28;
+      else if (breastShape === 'teardrop') fullnessExponent = 1.45;
+      else if (breastShape === 'wide') fullnessExponent = 1.22;
+      else if (breastShape === 'oval') fullnessExponent = 1.32;
+
+      const leftVolume = Math.pow(moundL, fullnessExponent);
+      const rightVolume = Math.pow(moundR, fullnessExponent);
+      const combinedVolume = Math.pow(
+        Math.pow(leftVolume, 1.3) + Math.pow(rightVolume, 1.3),
+        1 / 1.3
+      );
+
+      // Inframammary fold tucking under into ribcage
+      const underbustTuck = effectiveDy < 0 ? smoothstep(-0.48, -0.15, effectiveDy) : 1.0;
+
+      // Voluptuous forward elevation matching reference
+      const forwardElev = combinedVolume * cleftMod * underbustTuck * (0.64 * breastScale);
+      const frontWeight = smoothstep(-0.15, 0.4, rz);
+      z += forwardElev * frontWeight + breastOffZ * 0.12 * combinedVolume;
+    }
+
+    // 2. Fully Integrated Buttocks / Ass on Rear (-Z face)
+    if (assScale > 0.02 && rz < 0.1 && ry > -0.98 && ry < 0.15) {
+      const dxAssL = (x - assPeakX) / 0.46;
+      const dxAssR = (x + assPeakX) / 0.46;
+      const dyAss = ry - assPeakY;
+
+      const distSqAssL = dxAssL * dxAssL + dyAss * dyAss;
+      const distSqAssR = dxAssR * dxAssR + dyAss * dyAss;
+
+      const moundAssL = Math.max(0, 1 - distSqAssL);
+      const moundAssR = Math.max(0, 1 - distSqAssR);
+
+      const assCleftValley = smoothstep(0.01, 0.22, Math.abs(x));
+      const assCleftMod = 0.26 + 0.74 * assCleftValley;
+
+      const assVolume = Math.pow(Math.pow(moundAssL, 1.4) + Math.pow(moundAssR, 1.4), 1 / 1.4);
+      const underAssTuck = dyAss < 0 ? smoothstep(-0.46, -0.12, dyAss) : 1.0;
+      const rearElev = assVolume * assCleftMod * underAssTuck * (0.42 * assScale);
+
+      const rearWeight = smoothstep(0.1, -0.4, rz);
+      z -= rearElev * rearWeight - assOffZ * 0.12 * assVolume;
+    }
+
+    pos.setXYZ(i, x, y, z);
   }
 
   pos.needsUpdate = true;
@@ -256,8 +430,160 @@ function createTorsoGeometry(bodyType: BodyType): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * High-performance real-time soft-body vertex deformation for cohesive torso and clothing layers.
+ */
+export function deformTorsoSoftBody(
+  softBody: SoftBodyTorsoMeshBundle,
+  params: SoftBodyDeformParams
+) {
+  const {
+    torsoMesh,
+    torsoTopShell,
+    torsoOuterShell,
+    torsoOutlineMesh,
+    basePositionsTorso,
+    basePositionsTop,
+    basePositionsOuter,
+    basePositionsOutline,
+  } = softBody;
+
+  const posTorso = torsoMesh.geometry.attributes.position as THREE.BufferAttribute;
+  const posTop = torsoTopShell.geometry.attributes.position as THREE.BufferAttribute;
+  const posOuter = torsoOuterShell?.geometry.attributes.position as THREE.BufferAttribute | undefined;
+  const posOutline = torsoOutlineMesh?.geometry.attributes.position as THREE.BufferAttribute | undefined;
+
+  const count = posTorso.count;
+  const chestPeakX = 0.41;
+  const chestPeakY = -0.04;
+  const assPeakX = 0.4;
+  const assPeakY = -0.48;
+
+  const showChest = params.showChest && params.chestScale > 0.05;
+  const showAss = params.showAss && params.assScale > 0.05;
+
+  for (let i = 0; i < count; i++) {
+    const idx = i * 3;
+    const bx = basePositionsTorso[idx];
+    const by = basePositionsTorso[idx + 1];
+    const bz = basePositionsTorso[idx + 2];
+
+    let dx = 0;
+    let dy = 0;
+    let dz = 0;
+
+    // 1. Front Breast Region Soft-Body Deformation
+    if (showChest && bz > 0.12 && by > -0.65 && by < 0.8) {
+      // Left Breast influence
+      const dxL = (bx - chestPeakX) / 0.46;
+      const dyL = (by - chestPeakY) / 0.46;
+      const dzL = (bz - 0.45) / 0.42;
+      const distSqL = dxL * dxL + dyL * dyL + dzL * dzL;
+      const weightL = Math.exp(-distSqL * 1.75);
+
+      // Right Breast influence
+      const dxR = (bx + chestPeakX) / 0.46;
+      const dyR = (by - chestPeakY) / 0.46;
+      const dzR = (bz - 0.45) / 0.42;
+      const distSqR = dxR * dxR + dyR * dyR + dzR * dzR;
+      const weightR = Math.exp(-distSqR * 1.75);
+
+      if (weightL > 1e-4) {
+        const squashedX = dxL * (params.leftSquashXZ - 1) * 0.42;
+        const squashedY = dyL * (params.leftSquashY - 1) * 0.42;
+        const tiltZ = Math.sin(params.leftThetaX) * 0.28;
+        const rollX = Math.sin(params.leftThetaZ) * 0.22;
+
+        dx += (params.leftDispX + squashedX + rollX) * weightL;
+        dy += (params.leftDispY + squashedY) * weightL;
+        dz += (params.leftDispZ + tiltZ) * weightL;
+      }
+
+      if (weightR > 1e-4) {
+        const squashedX = dxR * (params.rightSquashXZ - 1) * 0.42;
+        const squashedY = dyR * (params.rightSquashY - 1) * 0.42;
+        const tiltZ = Math.sin(params.rightThetaX) * 0.28;
+        const rollX = Math.sin(params.rightThetaZ) * 0.22;
+
+        dx += (params.rightDispX + squashedX + rollX) * weightR;
+        dy += (params.rightDispY + squashedY) * weightR;
+        dz += (params.rightDispZ + tiltZ) * weightR;
+      }
+
+      // Breathing rhythm
+      const totalChestWeight = Math.min(1.0, weightL + weightR);
+      dz += params.breatheAmt * totalChestWeight * 0.038;
+      dy += params.breatheAmt * totalChestWeight * 0.012;
+    }
+
+    // 2. Rear Glute Region Soft-Body Deformation
+    if (showAss && bz < -0.12 && by > -0.96 && by < 0.1) {
+      const dxAssL = (bx - assPeakX) / 0.45;
+      const dyAssL = (by - assPeakY) / 0.44;
+      const dzAssL = (bz + 0.42) / 0.4;
+      const distSqAssL = dxAssL * dxAssL + dyAssL * dyAssL + dzAssL * dzAssL;
+      const weightAssL = Math.exp(-distSqAssL * 2.1);
+
+      const dxAssR = (bx + assPeakX) / 0.45;
+      const dyAssR = (by - assPeakY) / 0.44;
+      const dzAssR = (bz + 0.42) / 0.4;
+      const distSqAssR = dxAssR * dxAssR + dyAssR * dyAssR + dzAssR * dzAssR;
+      const weightAssR = Math.exp(-distSqAssR * 2.1);
+
+      if (weightAssL > 1e-4) {
+        dy += params.assLeftDispY * weightAssL * 0.85;
+        dz += params.assLeftDispZ * weightAssL * 0.85;
+      }
+      if (weightAssR > 1e-4) {
+        dy += params.assRightDispY * weightAssR * 0.85;
+        dz += params.assRightDispZ * weightAssR * 0.85;
+      }
+    }
+
+    // Apply synchronized deformation to torso skin
+    posTorso.setXYZ(i, bx + dx, by + dy, bz + dz);
+
+    // Apply synchronized deformation to base top (crop hoodie / camisole / shirt)
+    posTop.setXYZ(
+      i,
+      basePositionsTop[idx] + dx,
+      basePositionsTop[idx + 1] + dy,
+      basePositionsTop[idx + 2] + dz
+    );
+
+    // Apply synchronized deformation to outerwear shell (jacket / cardigan)
+    if (posOuter && basePositionsOuter) {
+      posOuter.setXYZ(
+        i,
+        basePositionsOuter[idx] + dx,
+        basePositionsOuter[idx + 1] + dy,
+        basePositionsOuter[idx + 2] + dz
+      );
+    }
+
+    // Apply synchronized deformation to outline mesh
+    if (posOutline && basePositionsOutline) {
+      posOutline.setXYZ(
+        i,
+        basePositionsOutline[idx] + dx,
+        basePositionsOutline[idx + 1] + dy,
+        basePositionsOutline[idx + 2] + dz
+      );
+    }
+  }
+
+  posTorso.needsUpdate = true;
+  posTop.needsUpdate = true;
+  if (posOuter) posOuter.needsUpdate = true;
+  if (posOutline) posOutline.needsUpdate = true;
+
+  torsoMesh.geometry.computeVertexNormals();
+  torsoTopShell.geometry.computeVertexNormals();
+  if (torsoOuterShell) torsoOuterShell.geometry.computeVertexNormals();
+}
+
 function createLegGeometry(bodyType: BodyType, side: -1 | 1): THREE.BufferGeometry {
-  if (bodyType === 'blocky') {
+  if (bodyType === 'blocky' || bodyType === 'womanBlocky') {
     const halfW = 0.49;
     const halfH = 1.0;
     const halfD = 0.49;
@@ -339,7 +665,7 @@ function createLegGeometry(bodyType: BodyType, side: -1 | 1): THREE.BufferGeomet
 }
 
 function createArmGeometry(bodyType: BodyType): THREE.BufferGeometry {
-  if (bodyType === 'blocky') {
+  if (bodyType === 'blocky' || bodyType === 'womanBlocky') {
     const halfW = 0.49;
     const halfH = 0.99;
     const halfD = 0.49;
@@ -404,6 +730,22 @@ function createArmGeometry(bodyType: BodyType): THREE.BufferGeometry {
   return geo;
 }
 
+function evaluateClassicHeadPoint(nx: number, ny: number, nz: number): [number, number, number] {
+  const halfW = 0.58;
+  const halfH = 0.56;
+  const halfD = 0.58;
+
+  const lenXZ = Math.hypot(nx, nz) || 1;
+  const cylX = nx / lenXZ;
+  const cylZ = nz / lenXZ;
+  const cylBlend = 0.82;
+  const bx = THREE.MathUtils.lerp(nx, cylX * Math.max(Math.abs(nx), Math.abs(nz)), cylBlend);
+  const bz = THREE.MathUtils.lerp(nz, cylZ * Math.max(Math.abs(nx), Math.abs(nz)), cylBlend);
+
+  const [rx, ry, rz] = roundNormalizedBox(bx, ny, bz, 0.25, 0.28);
+  return [rx * halfW, ry * halfH, rz * halfD];
+}
+
 /**
  * Classic rounded-cylinder Roblox head preserving planar front face UVs.
  */
@@ -418,17 +760,8 @@ function createClassicHeadGeometry(): THREE.BufferGeometry {
     const nx = pos.getX(i) / halfW;
     const ny = pos.getY(i) / halfH;
     const nz = pos.getZ(i) / halfD;
-
-    // Blend square XZ cross-section smoothly into a cylinder
-    const lenXZ = Math.hypot(nx, nz) || 1;
-    const cylX = nx / lenXZ;
-    const cylZ = nz / lenXZ;
-    const cylBlend = 0.82;
-    const bx = THREE.MathUtils.lerp(nx, cylX * Math.max(Math.abs(nx), Math.abs(nz)), cylBlend);
-    const bz = THREE.MathUtils.lerp(nz, cylZ * Math.max(Math.abs(nx), Math.abs(nz)), cylBlend);
-
-    const [rx, ry, rz] = roundNormalizedBox(bx, ny, bz, 0.25, 0.28);
-    pos.setXYZ(i, rx * halfW, ry * halfH, rz * halfD);
+    const [hx, hy, hz] = evaluateClassicHeadPoint(nx, ny, nz);
+    pos.setXYZ(i, hx, hy, hz);
   }
 
   pos.needsUpdate = true;
@@ -444,26 +777,56 @@ export function createOutlineGeometry(
   sourceGeometry: THREE.BufferGeometry,
   thickness: number
 ): THREE.BufferGeometry {
+  return createInflatedShellGeometry(sourceGeometry, thickness, false);
+}
+
+/**
+ * Creates a crack-free outward shell geometry by averaging coincident vertex
+ * normals across quantized positions so UV-split box/mesh seams never tear open.
+ */
+export function createInflatedShellGeometry(
+  sourceGeometry: THREE.BufferGeometry,
+  offset: number,
+  clampBottomFloor = false
+): THREE.BufferGeometry {
   const clone = sourceGeometry.clone();
-  if (!clone.attributes.normal) {
-    clone.computeVertexNormals();
+  pushGeometryAlongNormals(clone, offset, clampBottomFloor);
+  return clone;
+}
+
+/**
+ * Displaces an existing geometry smoothly along averaged vertex normals in-place.
+ */
+export function pushGeometryAlongNormals(
+  geometry: THREE.BufferGeometry,
+  offset: number,
+  clampBottomFloor = false
+) {
+  if (!geometry.attributes.normal) {
+    geometry.computeVertexNormals();
   }
-  const pos = clone.attributes.position;
-  const norm = clone.attributes.normal;
+  const pos = geometry.attributes.position;
+  const norm = geometry.attributes.normal;
+  if (!pos || !norm || Math.abs(offset) < 1e-6) return;
+
   const accum = new Map<string, THREE.Vector3>();
+  let minY = Infinity;
 
   for (let i = 0; i < pos.count; i++) {
-    const key = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (clampBottomFloor && y < minY) minY = y;
+
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
     let v = accum.get(key);
     if (!v) {
       v = new THREE.Vector3();
       accum.set(key, v);
     }
-    if (norm) {
-      v.x += norm.getX(i);
-      v.y += norm.getY(i);
-      v.z += norm.getZ(i);
-    }
+    v.x += norm.getX(i);
+    v.y += norm.getY(i);
+    v.z += norm.getZ(i);
   }
 
   for (const v of accum.values()) {
@@ -471,18 +834,25 @@ export function createOutlineGeometry(
   }
 
   for (let i = 0; i < pos.count; i++) {
-    const key = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
     const avg = accum.get(key)!;
-    pos.setXYZ(
-      i,
-      pos.getX(i) + avg.x * thickness,
-      pos.getY(i) + avg.y * thickness,
-      pos.getZ(i) + avg.z * thickness
-    );
+    const dy = clampBottomFloor && y <= minY + 0.025 ? Math.max(0, avg.y * offset) : avg.y * offset;
+
+    // Subtle stretch fabric tension across cleavage valley so clothing conforms with realistic cloth tension
+    let tensionBridgeZ = 0;
+    if (offset > 0.01 && Math.abs(x) < 0.20 && z > 0.30 && y > -0.30 && y < 0.38) {
+      const cleftCenter = 1.0 - Math.abs(x) / 0.20;
+      const vertSpan = Math.cos(((y - 0.04) / 0.34) * (Math.PI * 0.5));
+      tensionBridgeZ = Math.max(0, cleftCenter * vertSpan) * offset * 0.45;
+    }
+
+    pos.setXYZ(i, x + avg.x * offset, y + dy, z + avg.z * offset + tensionBridgeZ);
   }
 
   pos.needsUpdate = true;
-  return clone;
 }
 
 function createOutlineMesh(
@@ -512,66 +882,503 @@ function getFinishProperties(finish: FinishType): {
   }
 }
 
+function createTaperedStrandGeometry(
+  points: Array<[number, number, number]>,
+  radiusFn: (t: number) => number,
+  tubularSegs = 14,
+  radialSegs = 8
+): THREE.BufferGeometry {
+  const vecs = points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  const curve = new THREE.CatmullRomCurve3(vecs);
+  const geo = new THREE.TubeGeometry(curve, tubularSegs, 1, radialSegs, false);
+  const pos = geo.attributes.position;
+  const ringSize = radialSegs + 1;
+  const center = new THREE.Vector3();
+  const v = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    curve.getPointAt(t, center);
+    const r = Math.max(0.012, radiusFn(t));
+    for (let j = 0; j < ringSize; j++) {
+      const idx = i * ringSize + j;
+      if (idx >= pos.count) break;
+      v.fromBufferAttribute(pos, idx);
+      v.sub(center).multiplyScalar(r).add(center);
+      pos.setXYZ(idx, v.x, v.y, v.z);
+    }
+  }
+
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a fitted scalp hair cap directly conforming to createClassicHeadGeometry(),
+ * with a clean hairline opening above the eyebrows so forehead never pokes through
+ * and no hair rim crosses the eyes.
+ */
+function createFittedHairCrownGeometry(
+  baseThickness = 0.068,
+  topLift = 0.092,
+  frontRimNy = 0.54,
+  backRimNy = -0.82
+): THREE.BufferGeometry {
+  const segsU = 48;
+  const segsV = 18; // row 0 is tucked slightly inside skin so rim has zero underside gap
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let j = 0; j <= segsV; j++) {
+    const isTuckLip = j === 0;
+    const v = isTuckLip ? 0 : (j - 1) / (segsV - 1);
+
+    for (let i = 0; i <= segsU; i++) {
+      const uFrac = i / segsU;
+      const theta = uFrac * Math.PI * 2; // 0 = +Z front
+      const dirX = Math.sin(theta);
+      const dirZ = Math.cos(theta);
+      const maxAxis = Math.max(Math.abs(dirX), Math.abs(dirZ), 1e-4);
+      const sqX = dirX / maxAxis;
+      const sqZ = dirZ / maxAxis;
+
+      const backWeight = smoothstep(0.55, -0.55, dirZ); // 0 front, 1 back
+      const rimNy = THREE.MathUtils.lerp(frontRimNy, backRimNy, backWeight);
+
+      const wallEnd = 0.7;
+      let ny: number;
+      let radScale: number;
+      if (v <= wallEnd) {
+        const wallT = v / wallEnd;
+        ny = THREE.MathUtils.lerp(rimNy, 1.0, wallT);
+        radScale = 1.0;
+      } else {
+        const capT = (v - wallEnd) / (1 - wallEnd);
+        ny = 1.0;
+        radScale = Math.cos(capT * Math.PI * 0.5);
+      }
+
+      const [hx, hy, hz] = evaluateClassicHeadPoint(sqX * radScale, ny, sqZ * radScale);
+
+      // Smooth outward unit vector from slightly below head center
+      const ox = hx;
+      const oy = Math.max(0, hy + 0.16);
+      const oz = hz;
+      const oLen = Math.hypot(ox, oy, oz) || 1;
+      const ux = ox / oLen;
+      const uy = oy / oLen;
+      const uz = oz / oLen;
+
+      if (isTuckLip) {
+        // Tuck hairline lip slightly inside scalp surface so upward angles show no hollow edge
+        positions.push(hx * 0.97, hy + 0.012, hz * 0.97);
+      } else {
+        const frontHug = THREE.MathUtils.lerp(
+          THREE.MathUtils.lerp(0.54, 1.0, smoothstep(0.0, 0.26, v)),
+          1.0,
+          backWeight
+        );
+        const crownBlend = smoothstep(0.5, 1.0, v);
+        const thickness = THREE.MathUtils.lerp(baseThickness, topLift, crownBlend) * frontHug;
+        positions.push(hx + ux * thickness, hy + uy * thickness, hz + uz * thickness);
+      }
+      uvs.push(uFrac, v);
+    }
+  }
+
+  const stride = segsU + 1;
+  for (let j = 0; j < segsV; j++) {
+    for (let i = 0; i < segsU; i++) {
+      const a = j * stride + i;
+      const b = j * stride + i + 1;
+      const c = (j + 1) * stride + i + 1;
+      const d = (j + 1) * stride + i;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createFittedHairCylinderShell(
+  yTop: number,
+  yBottom: number,
+  thetaStart: number,
+  thetaEnd: number,
+  topOutset: number,
+  botOutset: number,
+  segsU = 28,
+  segsV = 10
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let j = 0; j <= segsV; j++) {
+    const v = j / segsV; // 0 bottom, 1 top
+    const y = THREE.MathUtils.lerp(yBottom, yTop, v);
+    const ny = THREE.MathUtils.clamp(y / 0.56, -1, 1);
+    const outset = THREE.MathUtils.lerp(botOutset, topOutset, v);
+
+    for (let i = 0; i <= segsU; i++) {
+      const uFrac = i / segsU;
+      const theta = THREE.MathUtils.lerp(thetaStart, thetaEnd, uFrac);
+      const dirX = Math.sin(theta);
+      const dirZ = Math.cos(theta);
+      const maxAxis = Math.max(Math.abs(dirX), Math.abs(dirZ), 1e-4);
+      const [hx, hy, hz] = evaluateClassicHeadPoint(dirX / maxAxis, ny, dirZ / maxAxis);
+
+      const lenXZ = Math.hypot(hx, hz) || 1;
+      positions.push(hx + (hx / lenXZ) * outset, hy, hz + (hz / lenXZ) * outset);
+      uvs.push(uFrac, v);
+    }
+  }
+
+  const stride = segsU + 1;
+  for (let j = 0; j < segsV; j++) {
+    for (let i = 0; i < segsU; i++) {
+      const a = j * stride + i;
+      const b = j * stride + i + 1;
+      const c = (j + 1) * stride + i + 1;
+      const d = (j + 1) * stride + i;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function buildHairMeshGroup(
   hairStyle: StudioConfig['hairStyle'],
-  hairMat: THREE.MeshStandardMaterial
+  hairMat: THREE.MeshStandardMaterial,
+  accentColorHex: string,
+  attachOutline: (mesh: THREE.Mesh, thickness?: number) => THREE.Mesh
 ): THREE.Group {
   const group = new THREE.Group();
   if (hairStyle === 'none') return group;
 
-  if (hairStyle === 'bacon') {
-    const crown = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.34, 1.2), hairMat);
-    crown.position.set(0, 0.46, -0.02);
-    crown.castShadow = true;
-    group.add(crown);
+  const addLock = (
+    points: Array<[number, number, number]>,
+    radiusFn: (t: number) => number,
+    tubularSegs = 14,
+    withOutline = false
+  ) => {
+    const mesh = new THREE.Mesh(
+      createTaperedStrandGeometry(points, radiusFn, tubularSegs, 8),
+      hairMat
+    );
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    if (withOutline) attachOutline(mesh, 0.016);
+    return mesh;
+  };
 
-    const back = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.64, 0.28), hairMat);
-    back.position.set(0, 0.16, -0.51);
-    back.castShadow = true;
-    group.add(back);
+  // Fitted rounded-cylinder hair crown covering forehead hairline & entire back skull seamlessly
+  const frontRimNy = hairStyle === 'bob' ? 0.58 : 0.54;
+  const crown = new THREE.Mesh(
+    createFittedHairCrownGeometry(0.068, 0.095, frontRimNy, -0.82),
+    hairMat
+  );
+  crown.castShadow = true;
+  crown.receiveShadow = true;
+  group.add(crown);
+  attachOutline(crown, 0.018);
 
-    const spikeOffsets = [
-      { x: -0.34, y: 0.53, z: 0.46, rx: 0.34, rz: 0.18, s: [0.34, 0.36, 0.38] },
-      { x: 0.0, y: 0.57, z: 0.48, rx: 0.28, rz: -0.06, s: [0.38, 0.38, 0.4] },
-      { x: 0.34, y: 0.52, z: 0.44, rx: 0.36, rz: -0.2, s: [0.34, 0.35, 0.36] },
-      { x: -0.55, y: 0.3, z: 0.06, rx: 0.1, rz: 0.28, s: [0.22, 0.56, 0.74] },
-      { x: 0.55, y: 0.3, z: 0.06, rx: 0.1, rz: -0.28, s: [0.22, 0.56, 0.74] },
-    ];
-    for (const sp of spikeOffsets) {
-      const lock = new THREE.Mesh(
-        new THREE.BoxGeometry(sp.s[0], sp.s[1], sp.s[2]),
-        hairMat
+  if (hairStyle === 'longWaves') {
+    // Curtain bangs framing temples cleanly without crossing forehead or eyes
+    for (const s of [-1, 1]) {
+      addLock(
+        [
+          [s * 0.06, 0.59, 0.36],
+          [s * 0.34, 0.48, 0.56],
+          [s * 0.56, 0.26, 0.46],
+          [s * 0.65, -0.18, 0.28],
+          [s * 0.60, -0.74, 0.12],
+        ],
+        (t) => 0.125 * Math.sin(t * Math.PI * 0.85 + 0.35) + 0.024,
+        16,
+        true
       );
-      lock.position.set(sp.x, sp.y, sp.z);
-      lock.rotation.set(sp.rx, 0, sp.rz);
-      lock.castShadow = true;
-      group.add(lock);
+      addLock(
+        [
+          [s * 0.44, 0.46, 0.12],
+          [s * 0.66, 0.16, 0.04],
+          [s * 0.68, -0.34, -0.08],
+          [s * 0.62, -0.96, -0.16],
+        ],
+        (t) => 0.145 * (1 - 0.58 * t) + 0.03,
+        16,
+        true
+      );
     }
+
+    // Lush cascading back waves
+    const backCols = [-0.42, -0.21, 0.0, 0.21, 0.42];
+    for (let i = 0; i < backCols.length; i++) {
+      const bx = backCols[i];
+      const depthCurve = Math.abs(bx) < 0.25 ? -0.65 : -0.59;
+      const waveOut = i % 2 === 0 ? -0.09 : 0.05;
+      addLock(
+        [
+          [bx * 0.85, 0.46, -0.34],
+          [bx, 0.08, depthCurve],
+          [bx * 1.1, -0.42, depthCurve - 0.12],
+          [bx * 1.18, -0.92, depthCurve + waveOut],
+          [bx * 1.12, -1.36, depthCurve - 0.06],
+        ],
+        (t) => 0.175 * (1 - 0.48 * Math.pow(t, 1.35)) + 0.03,
+        18,
+        true
+      );
+    }
+  } else if (hairStyle === 'wolfCut') {
+    // Tousled choppy fringe wisps stopping cleanly along high brow (above eyebrows)
+    for (const [fx, fy, fz, tipX, tipY] of [
+      [-0.24, 0.58, 0.48, -0.34, 0.34],
+      [-0.08, 0.60, 0.52, -0.04, 0.34],
+      [0.10, 0.60, 0.52, 0.16, 0.34],
+      [0.27, 0.57, 0.48, 0.36, 0.33],
+    ]) {
+      addLock(
+        [
+          [fx, fy, 0.28],
+          [fx * 1.04, fy - 0.07, fz],
+          [tipX, tipY, fz + 0.07],
+        ],
+        (t) => 0.082 * (1 - 0.72 * t) + 0.014,
+        10
+      );
+    }
+
+    // Shaggy cheek-skimming outward-flicked side layers
+    for (const s of [-1, 1]) {
+      addLock(
+        [
+          [s * 0.36, 0.48, 0.24],
+          [s * 0.63, 0.18, 0.18],
+          [s * 0.68, -0.14, 0.14],
+          [s * 0.78, -0.36, 0.22],
+        ],
+        (t) => 0.125 * (1 - 0.62 * t) + 0.02,
+        12,
+        true
+      );
+      addLock(
+        [
+          [s * 0.44, 0.42, -0.06],
+          [s * 0.66, 0.04, -0.18],
+          [s * 0.72, -0.42, -0.22],
+          [s * 0.82, -0.68, -0.16],
+        ],
+        (t) => 0.135 * (1 - 0.65 * t) + 0.022,
+        14,
+        true
+      );
+    }
+
+    // Layered rear mullet flicks
+    for (const bx of [-0.36, -0.13, 0.13, 0.36]) {
+      addLock(
+        [
+          [bx * 0.85, 0.44, -0.36],
+          [bx, 0.06, -0.63],
+          [bx * 1.08, -0.38, -0.67],
+          [bx * 1.24, -0.78, -0.80],
+        ],
+        (t) => 0.155 * (1 - 0.68 * t) + 0.025,
+        14,
+        true
+      );
+    }
+  } else if (hairStyle === 'twinTails') {
+    const tieMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(accentColorHex || '#f472b6'),
+      roughness: 0.42,
+    });
+
+    // Soft parted bangs framing temples
+    for (const s of [-1, 1]) {
+      addLock(
+        [
+          [s * 0.05, 0.59, 0.36],
+          [s * 0.28, 0.48, 0.56],
+          [s * 0.52, 0.28, 0.48],
+          [s * 0.62, -0.08, 0.32],
+        ],
+        (t) => 0.115 * Math.sin(t * Math.PI * 0.8 + 0.35) + 0.02,
+        12
+      );
+    }
+
+    // Dual hair ties & voluminous curled twin-tails
+    for (const s of [-1, 1]) {
+      const tie = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.036, 10, 18), tieMat);
+      tie.position.set(s * 0.64, 0.24, -0.14);
+      tie.rotation.y = s * 0.95;
+      group.add(tie);
+
+      addLock(
+        [
+          [s * 0.62, 0.24, -0.14],
+          [s * 0.86, 0.16, -0.20],
+          [s * 1.00, -0.22, -0.22],
+          [s * 0.94, -0.68, -0.14],
+          [s * 0.82, -1.08, -0.06],
+        ],
+        (t) => 0.16 * Math.sin(t * Math.PI * 0.72 + 0.42) + 0.03,
+        18,
+        true
+      );
+      addLock(
+        [
+          [s * 0.64, 0.22, -0.14],
+          [s * 0.90, 0.02, -0.28],
+          [s * 1.06, -0.44, -0.32],
+          [s * 0.98, -0.92, -0.22],
+        ],
+        (t) => 0.11 * (1 - 0.65 * t) + 0.02,
+        14
+      );
+    }
+  } else if (hairStyle === 'messyBun') {
+    const tieMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(accentColorHex || '#f472b6'),
+      roughness: 0.48,
+    });
+
+    // Delicate face-framing sideburn tendrils & bangs
+    for (const s of [-1, 1]) {
+      addLock(
+        [
+          [s * 0.06, 0.59, 0.36],
+          [s * 0.30, 0.48, 0.56],
+          [s * 0.55, 0.29, 0.45],
+        ],
+        (t) => 0.095 * (1 - 0.5 * t) + 0.02,
+        10
+      );
+      addLock(
+        [
+          [s * 0.56, 0.24, 0.22],
+          [s * 0.62, 0.02, 0.26],
+          [s * 0.58, -0.18, 0.22],
+        ],
+        (t) => 0.048 * (1 - 0.65 * t) + 0.012,
+        10
+      );
+    }
+
+    // Scrunchie + Sculpted High Messy Bun
+    const scrunchie = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.055, 10, 22), tieMat);
+    scrunchie.position.set(0, 0.58, -0.38);
+    scrunchie.rotation.x = Math.PI * 0.32;
+    group.add(scrunchie);
+
+    const bunCore = new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 14), hairMat);
+    bunCore.scale.set(1.12, 0.92, 1.06);
+    bunCore.position.set(0, 0.72, -0.45);
+    bunCore.castShadow = true;
+    group.add(bunCore);
+    attachOutline(bunCore, 0.018);
+
+    const bunCoil = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.095, 10, 22), hairMat);
+    bunCoil.position.set(0, 0.73, -0.46);
+    bunCoil.rotation.set(0.75, 0.35, 0.25);
+    group.add(bunCoil);
+
+    addLock(
+      [
+        [0.05, 0.85, -0.42],
+        [0.24, 0.84, -0.52],
+        [0.16, 0.64, -0.62],
+      ],
+      (t) => 0.08 * (1 - 0.6 * t) + 0.018,
+      10
+    );
   } else if (hairStyle === 'bob') {
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.34, 1.22), hairMat);
-    cap.position.set(0, 0.45, 0);
-    cap.castShadow = true;
-    group.add(cap);
+    // Sleek sculpted chin-length curved bob drape wrapping left, back, and right cleanly
+    const bobDrapeGeo = createFittedHairCylinderShell(
+      0.34,
+      -0.46,
+      0.66,
+      Math.PI * 2 - 0.66,
+      0.068,
+      0.046,
+      30,
+      10
+    );
+    const bobDrape = new THREE.Mesh(bobDrapeGeo, hairMat);
+    bobDrape.castShadow = true;
+    bobDrape.receiveShadow = true;
+    group.add(bobDrape);
+    attachOutline(bobDrape, 0.018);
 
-    const bangs = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.26, 0.22), hairMat);
-    bangs.position.set(0, 0.36, 0.52);
-    bangs.castShadow = true;
-    group.add(bangs);
-
-    const leftCurtain = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.84, 1.08), hairMat);
-    leftCurtain.position.set(-0.56, 0.05, -0.04);
-    leftCurtain.castShadow = true;
-    group.add(leftCurtain);
-
-    const rightCurtain = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.84, 1.08), hairMat);
-    rightCurtain.position.set(0.56, 0.05, -0.04);
-    rightCurtain.castShadow = true;
-    group.add(rightCurtain);
-
-    const rear = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.84, 0.22), hairMat);
-    rear.position.set(0, 0.05, -0.52);
-    rear.castShadow = true;
-    group.add(rear);
+    // Smooth curved high-brow bangs hugging head contour cleanly above eyebrows
+    const bangGeo = createFittedHairCylinderShell(0.45, 0.28, -0.68, 0.68, 0.062, 0.044, 20, 6);
+    const bangMesh = new THREE.Mesh(bangGeo, hairMat);
+    bangMesh.castShadow = true;
+    group.add(bangMesh);
+    attachOutline(bangMesh, 0.015);
+  } else {
+    // 'bacon': Modern sculpted dynamic spiky locks radiating from fitted scalp cap
+    const spikeDefs: Array<Array<[number, number, number]>> = [
+      [
+        [-0.22, 0.58, 0.20],
+        [-0.36, 0.62, 0.48],
+        [-0.46, 0.44, 0.62],
+      ],
+      [
+        [-0.04, 0.60, 0.20],
+        [-0.06, 0.68, 0.50],
+        [-0.12, 0.48, 0.64],
+      ],
+      [
+        [0.16, 0.59, 0.20],
+        [0.24, 0.64, 0.48],
+        [0.32, 0.44, 0.62],
+      ],
+      [
+        [-0.40, 0.44, 0.10],
+        [-0.63, 0.30, 0.14],
+        [-0.68, -0.06, 0.10],
+      ],
+      [
+        [0.40, 0.44, 0.10],
+        [0.63, 0.30, 0.14],
+        [0.68, -0.06, 0.10],
+      ],
+      [
+        [-0.28, 0.42, -0.28],
+        [-0.38, 0.24, -0.63],
+        [-0.44, -0.18, -0.66],
+      ],
+      [
+        [0.0, 0.44, -0.30],
+        [0.0, 0.24, -0.66],
+        [0.0, -0.24, -0.68],
+      ],
+      [
+        [0.28, 0.42, -0.28],
+        [0.38, 0.24, -0.63],
+        [0.44, -0.18, -0.66],
+      ],
+    ];
+    for (const pts of spikeDefs) {
+      addLock(pts, (t) => 0.145 * Math.sin(t * Math.PI * 0.72 + 0.32) + 0.02, 12, true);
+    }
   }
 
   return group;
@@ -600,56 +1407,90 @@ export function sculptChestPropSag(
   geometry: THREE.BufferGeometry,
   basePositions: Float32Array,
   sag: number,
-  shape: PropShape = 'sphere'
+  shape: PropShape = 'sphere',
+  side: 'left' | 'right' = 'left'
 ) {
   const pos = geometry.attributes.position;
   if (!pos || basePositions.length !== pos.count * 3) return;
 
   const clampedSag = THREE.MathUtils.clamp(sag, 0, 1);
+  // Inner sternum direction (+1 on viewer's left breast at -X, -1 on viewer's right breast at +X)
+  const innerSign = side === 'left' ? 1 : -1;
+
   for (let i = 0; i < pos.count; i++) {
     let bx = basePositions[i * 3];
     let by = basePositions[i * 3 + 1];
     let bz = basePositions[i * 3 + 2];
 
+    const nx = bx / 0.5; // -1 to +1
     const ny = by / 0.5; // -1 bottom to +1 top
     const nz = bz / 0.5; // -1 back to +1 front
 
     if (shape === 'teardrop') {
-      const topSlope = 1 - 0.24 * Math.max(0, ny);
-      const bottomFull = 1 + 0.14 * Math.max(0, -ny);
+      const topSlope = 1 - 0.30 * Math.max(0, ny);
+      const bottomFull = 1 + 0.15 * Math.max(0, -ny);
       bx *= topSlope * bottomFull;
       bz *= topSlope * bottomFull;
-      by *= 1.06;
+      by *= 1.05;
     } else if (shape === 'wide') {
-      bx *= 1.18;
+      bx *= 1.16;
       by *= 0.94;
       bz *= 0.88;
     } else if (shape === 'pointed') {
       const fwd = Math.max(0, nz);
-      const coneNarrow = 1 - 0.24 * fwd;
+      const coneNarrow = 1 - 0.22 * fwd;
       bx *= coneNarrow;
       by *= coneNarrow;
-      bz += fwd * 0.08;
+      bz += fwd * 0.06;
     } else if (shape === 'plump') {
-      const belly = 1 + 0.12 * (1 - ny * ny);
-      bx *= belly * 1.08;
-      by *= 1.02;
-      bz *= belly * 1.08;
+      const belly = 1 + 0.10 * (1 - ny * ny);
+      const upperGentle = 1 - 0.14 * Math.max(0, ny);
+      bx *= belly * upperGentle * 1.06;
+      by *= 1.01;
+      bz *= belly * upperGentle * 1.04;
     }
 
     if (clampedSag > 0.001) {
-      const upperTaper = 1 - clampedSag * 0.25 * Math.max(0, ny);
-      const lowerSwell = 1 + clampedSag * 0.16 * Math.max(0, -ny);
+      const upperTaper = 1 - clampedSag * 0.26 * Math.max(0, ny);
+      const lowerSwell = 1 + clampedSag * 0.17 * Math.max(0, -ny);
       const xzScale = upperTaper * lowerSwell;
 
-      const stretchY = 1 + clampedSag * 0.26;
-      const dropY = -clampedSag * 0.16 * (0.62 + 0.38 * (1 - ny));
-      const droopZ = -clampedSag * 0.045 * Math.max(0, -ny);
+      const stretchY = 1 + clampedSag * 0.24;
+      const dropY = -clampedSag * 0.15 * (0.6 + 0.4 * (1 - ny));
+      const droopZ = -clampedSag * 0.04 * Math.max(0, -ny);
 
       bx *= xzScale;
       by = by * stretchY + dropY;
       bz = bz * xzScale + droopZ;
     }
+
+    // Anatomical pectoral chest-wall integration:
+    // 1. Compress rear hemisphere smoothly into chest wall + wrap outer ribcage perimeter backward
+    const rootBlend = smoothstep(0.24, -0.80, nz);
+    const rootFlare = 1 + 0.32 * rootBlend;
+    bx *= rootFlare;
+    by *= 1 + 0.24 * rootBlend;
+    if (bz < 0.05) {
+      bz = bz * (1 - 0.68 * rootBlend);
+    }
+
+    // 2. Smooth concave-to-convex upper pole slope descending naturally from collarbone plane
+    const upperSlope = smoothstep(-0.08, 0.96, ny);
+    const upperFrontRecess = upperSlope * Math.max(0, nz);
+    bz -= upperFrontRecess * (0.21 + clampedSag * 0.08);
+    by += upperSlope * 0.045;
+
+    // 3. Soft lower-pole teardrop fullness + subtle inframammary tuck at base
+    const lowerPole = smoothstep(0.06, -0.84, ny) * Math.max(0, nz);
+    const underTuck = smoothstep(-0.74, -1.0, ny) * Math.max(0, nz);
+    by -= lowerPole * (0.042 + clampedSag * 0.045);
+    bz += lowerPole * 0.032 - underTuck * 0.045;
+
+    // 4. Medial sternum cleavage contour & lateral ribcage curvature wrap
+    const innerFactor = Math.max(0, nx * innerSign);
+    const outerFactor = Math.max(0, -nx * innerSign);
+    bx += innerSign * innerFactor * (0.048 * (1 - rootBlend) - 0.025 * upperSlope);
+    bz -= outerFactor * outerFactor * (0.075 + 0.03 * rootBlend);
 
     pos.setXYZ(i, bx, by, bz);
   }
@@ -661,6 +1502,8 @@ export function sculptChestPropSag(
 function buildPropSide(
   side: 'left' | 'right',
   propMaterial: THREE.MeshPhysicalMaterial,
+  propClothInnerMaterial: THREE.MeshPhysicalMaterial,
+  propClothOuterMaterial: THREE.MeshPhysicalMaterial,
   stemMaterial: THREE.MeshStandardMaterial
 ): PropRigSide {
   const anchorGroup = new THREE.Group();
@@ -674,6 +1517,24 @@ function buildPropSide(
   melonMesh.receiveShadow = true;
   melonMesh.userData.propSide = side;
   swingGroup.add(melonMesh);
+
+  const clothInnerGeo = new THREE.SphereGeometry(0.5, 44, 32);
+  const clothInnerBasePositions = new Float32Array(clothInnerGeo.attributes.position.array);
+  const clothInnerMesh = new THREE.Mesh(clothInnerGeo, propClothInnerMaterial);
+  clothInnerMesh.castShadow = true;
+  clothInnerMesh.receiveShadow = true;
+  clothInnerMesh.renderOrder = 2;
+  clothInnerMesh.userData.propSide = side;
+  swingGroup.add(clothInnerMesh);
+
+  const clothOuterGeo = new THREE.SphereGeometry(0.5, 44, 32);
+  const clothOuterBasePositions = new Float32Array(clothOuterGeo.attributes.position.array);
+  const clothOuterMesh = new THREE.Mesh(clothOuterGeo, propClothOuterMaterial);
+  clothOuterMesh.castShadow = true;
+  clothOuterMesh.receiveShadow = true;
+  clothOuterMesh.renderOrder = 4;
+  clothOuterMesh.userData.propSide = side;
+  swingGroup.add(clothOuterMesh);
 
   const hitProxy = new THREE.Mesh(
     new THREE.SphereGeometry(0.58, 16, 12),
@@ -766,11 +1627,156 @@ function buildPropSide(
     swingGroup,
     melonMesh,
     basePositions,
+    clothInnerMesh,
+    clothInnerBasePositions,
+    clothOuterMesh,
+    clothOuterBasePositions,
     stemGroup,
     gizmoGroup,
     coneMesh,
     tetherLine,
     axisNeedle,
+    hitProxy,
+  };
+}
+
+export function sculptAssCheekShape(
+  geometry: THREE.BufferGeometry,
+  basePositions: Float32Array,
+  sag: number,
+  shape: AssShape = 'peach',
+  side: 'left' | 'right' = 'left'
+) {
+  const pos = geometry.attributes.position;
+  if (!pos || basePositions.length !== pos.count * 3) return;
+
+  const clampedSag = THREE.MathUtils.clamp(sag, 0, 1);
+  // Inner cleft direction (+1 on viewer's left cheek at -X, -1 on viewer's right cheek at +X)
+  const innerSign = side === 'left' ? 1 : -1;
+  const r = 0.46;
+
+  for (let i = 0; i < pos.count; i++) {
+    let bx = basePositions[i * 3];
+    let by = basePositions[i * 3 + 1];
+    let bz = basePositions[i * 3 + 2];
+
+    const nx = bx / r;
+    const ny = by / r;
+    const nz = bz / r; // -1 rear protrusion, +1 forward into pelvis wall
+
+    if (shape === 'peach') {
+      const upperTaper = 1 - 0.2 * Math.max(0, ny);
+      const lowerSwell = 1 + 0.14 * Math.max(0, -ny);
+      bx *= upperTaper * lowerSwell;
+      bz *= upperTaper * lowerSwell;
+      by *= 1.06;
+    } else if (shape === 'heart') {
+      const midShelf = 1 + 0.12 * Math.exp(-Math.pow((ny - 0.15) / 0.55, 2));
+      const lowerSpread = 1 + 0.16 * Math.max(0, -ny);
+      bx *= lowerSpread * 1.08;
+      bz *= midShelf;
+      by *= 1.04;
+    } else if (shape === 'wide') {
+      bx *= 1.22;
+      by *= 0.96;
+      bz *= 0.92;
+    } else if (shape === 'perky') {
+      const lift = Math.max(0, ny) * 0.08;
+      bx *= 0.96;
+      by = by * 0.94 + lift;
+      bz *= 1.04;
+    } else {
+      // 'round'
+      bx *= 1.08;
+      by *= 1.04;
+      bz *= 1.06;
+    }
+
+    if (clampedSag > 0.001) {
+      const upperSoft = 1 - clampedSag * 0.22 * Math.max(0, ny);
+      const lowerSwell = 1 + clampedSag * 0.16 * Math.max(0, -ny);
+      const xzScale = upperSoft * lowerSwell;
+      bx *= xzScale;
+      bz *= xzScale;
+      by = by * (1 + clampedSag * 0.18) - clampedSag * 0.12 * (0.55 + 0.45 * (1 - ny));
+    }
+
+    // 1. Compress forward (+Z) hemisphere cleanly into lower-back pelvis wall
+    const wallBlend = smoothstep(-0.18, 0.78, nz);
+    bx *= 1 + 0.18 * wallBlend;
+    by *= 1 + 0.16 * wallBlend;
+    if (bz > -0.04) {
+      bz = bz * (1 - 0.72 * wallBlend);
+    }
+
+    // 2. Smooth upper glute slope from lower back without sudden shelf step
+    const upperBackSlope = smoothstep(0.05, 0.96, ny) * Math.max(0, -nz);
+    bz += upperBackSlope * (0.16 + clampedSag * 0.06);
+    by += upperBackSlope * 0.03;
+
+    // 3. Natural lower infragluteal fold & crease tuck
+    const lowerGlute = smoothstep(0.02, -0.82, ny) * Math.max(0, -nz);
+    const underCrease = smoothstep(-0.72, -1.0, ny) * Math.max(0, -nz);
+    by -= lowerGlute * (0.03 + clampedSag * 0.03);
+    bz -= lowerGlute * 0.025;
+    bz += underCrease * 0.065;
+
+    // 4. Medial gluteal cleft contour + lateral hip wrap
+    const innerFactor = Math.max(0, nx * innerSign);
+    const outerFactor = Math.max(0, -nx * innerSign);
+    bz += innerFactor * innerFactor * Math.max(0, -nz) * 0.055;
+    bx -= innerSign * Math.pow(innerFactor, 2.2) * Math.max(0, -nz) * 0.025;
+    bz += outerFactor * outerFactor * (0.07 + 0.03 * wallBlend);
+
+    pos.setXYZ(i, bx, by, bz);
+  }
+
+  pos.needsUpdate = true;
+  geometry.computeVertexNormals();
+}
+
+function buildAssSide(
+  side: 'left' | 'right',
+  assMaterial: THREE.MeshPhysicalMaterial,
+  assClothMaterial: THREE.MeshPhysicalMaterial
+): AssRigSide {
+  const anchorGroup = new THREE.Group();
+  const swingGroup = new THREE.Group();
+  anchorGroup.add(swingGroup);
+
+  const sphereGeo = new THREE.SphereGeometry(0.46, 40, 28);
+  const basePositions = new Float32Array(sphereGeo.attributes.position.array);
+  const cheekMesh = new THREE.Mesh(sphereGeo, assMaterial);
+  cheekMesh.castShadow = true;
+  cheekMesh.receiveShadow = true;
+  cheekMesh.userData.propSide = side === 'left' ? 'assLeft' : 'assRight';
+  swingGroup.add(cheekMesh);
+
+  const clothGeo = new THREE.SphereGeometry(0.46, 40, 28);
+  const clothBasePositions = new Float32Array(clothGeo.attributes.position.array);
+  const clothMesh = new THREE.Mesh(clothGeo, assClothMaterial);
+  clothMesh.castShadow = true;
+  clothMesh.receiveShadow = true;
+  clothMesh.renderOrder = 3;
+  clothMesh.userData.propSide = side === 'left' ? 'assLeft' : 'assRight';
+  swingGroup.add(clothMesh);
+
+  const hitProxy = new THREE.Mesh(
+    new THREE.SphereGeometry(0.55, 14, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitProxy.layers.set(1);
+  hitProxy.userData.propSide = side === 'left' ? 'assLeft' : 'assRight';
+  swingGroup.add(hitProxy);
+
+  return {
+    side,
+    anchorGroup,
+    swingGroup,
+    cheekMesh,
+    basePositions,
+    clothMesh,
+    clothBasePositions,
     hitProxy,
   };
 }
@@ -783,12 +1789,19 @@ export function sculptCucumberShape(
   const pos = geometry.attributes.position;
   if (!pos || basePositions.length !== pos.count * 3) return;
 
+  const tipSwellFactor = (t: number, neckDepth: number, swellAmp: number) => {
+    const neckPinch = neckDepth * Math.exp(-Math.pow((t - 0.65) / 0.085, 2));
+    const tipSwell = swellAmp * Math.exp(-Math.pow((t - 0.81) / 0.115, 2));
+    return 1 - neckPinch + tipSwell;
+  };
+
   for (let i = 0; i < pos.count; i++) {
     const bx = basePositions[i * 3];
     const by = basePositions[i * 3 + 1];
     const bz = basePositions[i * 3 + 2];
 
     const t = THREE.MathUtils.clamp(bz / 0.92, 0, 1);
+    const rootCollar = 0.88 + 0.12 * smoothstep(0.0, 0.14, t);
     let rxScale = 1.0;
     let ryScale = 1.0;
     let zScale = 1.0;
@@ -796,49 +1809,97 @@ export function sculptCucumberShape(
 
     if (shape === 'curved') {
       archY = Math.sin(t * Math.PI) * 0.055;
-      const taper = 1 - 0.14 * Math.pow(t, 2);
-      rxScale = taper;
-      ryScale = taper;
+      const baseTaper = 1 - 0.08 * Math.pow(t, 2);
+      const swell = tipSwellFactor(t, 0.075, 0.25);
+      rxScale = baseTaper * swell * rootCollar;
+      ryScale = baseTaper * swell * rootCollar;
     } else if (shape === 'straight') {
-      const taper = 1 - 0.08 * Math.pow(t, 2);
-      rxScale = taper;
-      ryScale = taper;
+      const baseTaper = 1 - 0.05 * Math.pow(t, 2);
+      const swell = tipSwellFactor(t, 0.065, 0.22);
+      rxScale = baseTaper * swell * rootCollar;
+      ryScale = baseTaper * swell * rootCollar;
     } else if (shape === 'thick') {
       archY = Math.sin(t * Math.PI) * 0.032;
-      const midSwell = 1.24 + 0.08 * Math.sin(t * Math.PI);
-      rxScale = midSwell;
-      ryScale = midSwell;
+      const midSwell = 1.24 + 0.07 * Math.sin(t * Math.PI);
+      const swell = tipSwellFactor(t, 0.055, 0.2);
+      rxScale = midSwell * swell * rootCollar;
+      ryScale = midSwell * swell * rootCollar;
       zScale = 0.94;
     } else if (shape === 'tapered') {
       archY = Math.sin(t * Math.PI) * 0.04;
-      const taper = 1.12 - 0.42 * Math.pow(t, 1.35);
-      rxScale = taper;
-      ryScale = taper;
+      const taper = 1.12 - 0.34 * Math.pow(t, 1.35);
+      const swell = tipSwellFactor(t, 0.05, 0.18);
+      rxScale = taper * swell * rootCollar;
+      ryScale = taper * swell * rootCollar;
     } else if (shape === 'bulbed') {
       archY = Math.sin(t * Math.PI) * 0.042;
-      const neckPinch = 0.09 * Math.exp(-Math.pow((t - 0.62) / 0.16, 2));
-      const tipSwell = 0.18 * Math.exp(-Math.pow((t - 0.86) / 0.12, 2));
-      const profile = 1 - neckPinch + tipSwell;
-      rxScale = profile;
-      ryScale = profile;
+      const swell = tipSwellFactor(t, 0.12, 0.36);
+      rxScale = swell * rootCollar;
+      ryScale = swell * rootCollar;
     } else if (shape === 'long') {
       archY = Math.sin(t * Math.PI) * 0.068;
-      const taper = 0.94 - 0.14 * Math.pow(t, 2);
-      rxScale = taper;
-      ryScale = taper;
+      const taper = 0.96 - 0.08 * Math.pow(t, 2);
+      const swell = tipSwellFactor(t, 0.07, 0.24);
+      rxScale = taper * swell * rootCollar;
+      ryScale = taper * swell * rootCollar;
       zScale = 1.25;
     }
 
-    pos.setXYZ(i, bx * rxScale, by * ryScale + archY, bz * zScale);
+    // Gentle dorsal crest along the swollen coronal rim
+    const dorsalCrest =
+      by > 0 ? 0.018 * Math.exp(-Math.pow((t - 0.79) / 0.1, 2)) * (by / 0.155) : 0;
+
+    pos.setXYZ(i, bx * rxScale, by * ryScale + archY + dorsalCrest, bz * zScale);
   }
 
   pos.needsUpdate = true;
   geometry.computeVertexNormals();
 }
 
+function createBulgeGeometry(): THREE.BufferGeometry {
+  const r = 0.24;
+  const geo = new THREE.SphereGeometry(r, 28, 22);
+  const pos = geo.attributes.position;
+
+  for (let i = 0; i < pos.count; i++) {
+    const bx = pos.getX(i);
+    const by = pos.getY(i);
+    const bz = pos.getZ(i);
+
+    const nx = bx / r;
+    const ny = by / r;
+    const nz = bz / r;
+
+    // Anatomical front pouch nestled cleanly at waistband/fly seam without rear overhang
+    const widthProfile =
+      0.9 +
+      0.16 * Math.exp(-Math.pow((ny + 0.06) / 0.52, 2)) -
+      0.22 * Math.max(0, -ny);
+    const sideTuck = 1 - 0.16 * Math.max(0, nz) * Math.pow(nx, 2);
+    const topTuck = 1 - 0.56 * Math.pow(Math.max(0, ny), 1.35);
+    const lowerCup = 1 + 0.22 * Math.exp(-Math.pow((ny + 0.22) / 0.44, 2));
+    const crease =
+      -0.014 *
+      Math.exp(-Math.pow(nx / 0.16, 2)) *
+      Math.max(0, ny + 0.22) *
+      Math.max(0, nz);
+
+    const finalX = bx * widthProfile * sideTuck;
+    const finalY = by * 1.42 - 0.04;
+    const finalZ = (nz > 0 ? bz * 1.14 * topTuck * lowerCup : bz * 0.24) + crease;
+
+    pos.setXYZ(i, finalX, finalY, finalZ);
+  }
+
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function buildCucumberRig(
   cucumberMaterial: THREE.MeshStandardMaterial,
   stemMaterial: THREE.MeshStandardMaterial,
+  bulgeMaterial: THREE.MeshStandardMaterial,
   attachOutline: (mesh: THREE.Mesh, thickness?: number) => THREE.Mesh,
   initialShape: CucumberShape,
   colorMode: StudioConfig['cucumberColorMode']
@@ -851,7 +1912,7 @@ function buildCucumberRig(
   swingGroup.add(meshGroup);
 
   // Un-morphed capsule extending from root z=0 outward to z=+0.92
-  const geo = new THREE.CapsuleGeometry(0.155, 0.62, 14, 24);
+  const geo = new THREE.CapsuleGeometry(0.155, 0.62, 20, 32);
   geo.rotateX(Math.PI / 2);
   geo.translate(0, 0, 0.46);
   const basePositions = new Float32Array(geo.attributes.position.array);
@@ -883,6 +1944,28 @@ function buildCucumberRig(
   hitProxy.layers.set(1);
   hitProxy.userData.propSide = 'cucumber';
   meshGroup.add(hitProxy);
+
+  // Clothed fabric bulge mounted on swingGroup (replaces exposed shaft when wearing bottoms)
+  const bulgeGroup = new THREE.Group();
+  bulgeGroup.position.set(0, 0.02, 0.04);
+  bulgeGroup.visible = false;
+  swingGroup.add(bulgeGroup);
+
+  const bulgeMesh = new THREE.Mesh(createBulgeGeometry(), bulgeMaterial);
+  bulgeMesh.castShadow = true;
+  bulgeMesh.receiveShadow = true;
+  bulgeMesh.userData.propSide = 'cucumber';
+  bulgeGroup.add(bulgeMesh);
+  const bulgeOutlineMesh = attachOutline(bulgeMesh, 0.02);
+
+  const bulgeHitProxy = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 12, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  bulgeHitProxy.position.set(0, -0.04, 0.08);
+  bulgeHitProxy.layers.set(1);
+  bulgeHitProxy.userData.propSide = 'cucumber';
+  bulgeGroup.add(bulgeHitProxy);
 
   const gizmoGroup = new THREE.Group();
   const anchorDot = new THREE.Mesh(
@@ -966,6 +2049,10 @@ function buildCucumberRig(
     basePositions,
     outlineMesh,
     calyxMesh,
+    bulgeGroup,
+    bulgeMesh,
+    bulgeOutlineMesh,
+    bulgeHitProxy,
     gizmoGroup,
     coneMesh,
     tetherLine,
@@ -1928,11 +3015,12 @@ export function createAvatarRig(
     metalness: 0.02,
   });
 
-  const hairColor = config.hairStyle === 'bacon' ? 0x7c4322 : 0x18181b;
+  const hairColorHex = config.hairColor || (config.hairStyle === 'bacon' ? '#7c4322' : '#241814');
   const hairMaterial = new THREE.MeshStandardMaterial({
-    color: hairColor,
-    roughness: 0.78,
-    metalness: 0.02,
+    color: new THREE.Color(hairColorHex),
+    roughness: 0.68,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
   });
 
   const outlineMaterial = new THREE.MeshBasicMaterial({
@@ -1969,6 +3057,8 @@ export function createAvatarRig(
   const hasOfficialR15Body =
     !hasImportedObjModel &&
     config.bodyType !== 'blocky' &&
+    config.bodyType !== 'womanBlocky' &&
+    config.bodyType !== 'woman' &&
     Boolean(
       r15Parts?.UpperTorso &&
         r15Parts?.LowerTorso &&
@@ -1980,6 +3070,7 @@ export function createAvatarRig(
 
   let torsoGroup: THREE.Group;
   let torsoMesh: THREE.Mesh;
+  let softBodyTorso: SoftBodyTorsoMeshBundle | undefined;
   let waistBeltMesh: THREE.Mesh;
   let skirtMesh: THREE.Mesh;
   let headGroup: THREE.Group;
@@ -1990,6 +3081,34 @@ export function createAvatarRig(
   let rightLeg: { hip: THREE.Group; knee: THREE.Group };
   let propBounds: AvatarRigHandles['propBounds'];
   let accessoryAnchors: RigAccessoryAnchors = DEFAULT_RIG_ANCHORS;
+  let clothingMetrics: ClothingAnchorMetrics = {
+    waistY: -0.94,
+    waistZ: 0,
+    torsoW: 1.92,
+    torsoH: 2.0,
+    torsoCenterY: 0,
+    torsoD: 1.02,
+    showChest: config.showChest,
+    chestScale: config.scale,
+    collarPos: [0, 0.95, 0],
+    backNeckPos: [0, 0.85, -0.45],
+    chestFrontZ: 0.51,
+    headCenterY: 0.64,
+    headRadius: 0.58,
+    leftHipThighPos: [0, -0.42, 0],
+    rightHipThighPos: [0, -0.42, 0],
+    thighRadius: 0.55,
+    leftKneeFootBottomY: -1.0,
+    rightKneeFootBottomY: -1.0,
+    leftCalfCenterY: -0.52,
+    rightCalfCenterY: -0.52,
+    footWidth: 0.96,
+    footDepth: 0.98,
+    calfRadius: 0.52,
+    leftElbowForearmY: -0.45,
+    rightElbowForearmY: -0.45,
+    forearmRadius: 0.45,
+  };
 
   if (hasImportedObjModel && robloxObjModel) {
     // Official Roblox avatar-3d OBJ+MTL model path
@@ -2057,9 +3176,8 @@ export function createAvatarRig(
 
     skirtMesh = new THREE.Mesh(createSkaterSkirtGeometry(), skirtMaterial);
     skirtMesh.position.set(0, -0.92, 0);
-    skirtMesh.visible = config.bottomPreset === 'pleatedSkirt';
+    skirtMesh.visible = false;
     torsoGroup.add(skirtMesh);
-    attachOutline(skirtMesh, 0.022);
 
     headGroup = new THREE.Group();
     headGroup.position.set(0, 1.0, 0);
@@ -2087,47 +3205,171 @@ export function createAvatarRig(
     rightLeg = { hip: rl.a, knee: rl.b };
 
     const torsoW = THREE.MathUtils.clamp(chestHalfW * 2, 1.25, 2.1);
+    const clampedChestZ = THREE.MathUtils.clamp(chestFrontZ, 0.36, 0.72);
     propBounds = {
       torsoW,
       torsoH: 1.9,
-      chestFrontZ: THREE.MathUtils.clamp(chestFrontZ, 0.36, 0.72),
+      torsoCenterY: 0,
+      chestFrontZ: clampedChestZ,
       chestYOffset: -0.02,
       chestXScale: THREE.MathUtils.clamp(torsoW / 1.92, 0.68, 1.12),
       propScaleFactor: THREE.MathUtils.clamp(torsoW / 1.82, 0.8, 1.08),
-      pelvisY: -0.96,
-      pelvisZ: THREE.MathUtils.clamp(chestFrontZ * 0.72, 0.28, 0.5),
+      pelvisY: -0.94,
+      pelvisZ: THREE.MathUtils.clamp(chestFrontZ * 0.84, 0.34, 0.56),
+      pelvisBackY: -0.78,
+      pelvisBackZ: -THREE.MathUtils.clamp(chestFrontZ * 0.72, 0.28, 0.48),
       worldTorsoY,
+    };
+    clothingMetrics = {
+      ...clothingMetrics,
+      waistY: -0.88,
+      torsoW,
+      torsoH: 1.9,
+      torsoCenterY: 0,
+      torsoD: clampedChestZ * 1.9,
+      collarPos: [0, 0.94, 0],
+      backNeckPos: [0, 0.84, -clampedChestZ * 0.88],
+      chestFrontZ: clampedChestZ,
     };
   } else if (hasOfficialR15Body && r15Parts) {
     const upperTorsoPart = r15Parts.UpperTorso;
     const lowerTorsoPart = r15Parts.LowerTorso;
 
+    const isSheerLegwear = config.legwear === 'sheerStockings';
+    const isSheerInnerTop =
+      config.shirtPreset === 'meshTop' || config.shirtPreset === 'sheerBabydoll';
+    const isSheerOuter = config.outerwearPreset === 'sheerBabydoll';
+    const showLegwearShell = config.legwear !== 'none' || config.bottomPreset === 'shorts';
+    const showOuterwearShell = Boolean(
+      textures.r15OuterTorsoTex && textures.r15OuterLeftArmTex && textures.r15OuterRightArmTex
+    );
+
+    const makeLayerMat = (
+      map: THREE.Texture,
+      roughness: number,
+      layerOrder: number,
+      isTranslucent = false,
+      alphaCutout = 0.35
+    ) =>
+      new THREE.MeshStandardMaterial({
+        map,
+        roughness,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+        transparent: isTranslucent,
+        depthWrite: !isTranslucent,
+        alphaTest: isTranslucent ? 0.02 : alphaCutout,
+        polygonOffset: true,
+        polygonOffsetFactor: -layerOrder,
+        polygonOffsetUnits: -layerOrder,
+      });
+
+    // Base bare skin underbody materials
     const r15TorsoMat = new THREE.MeshStandardMaterial({
       map: textures.r15TorsoTex,
-      roughness: 0.84,
-      metalness: 0.0,
+      roughness: 0.68,
+      metalness: 0.02,
     });
     // Viewer's Left = Roblox anatomical Right Arm/Leg; Viewer's Right = Roblox anatomical Left Arm/Leg
     const r15ViewerLeftArmMat = new THREE.MeshStandardMaterial({
       map: textures.r15RightArmTex,
-      roughness: 0.82,
-      metalness: 0.0,
+      roughness: 0.68,
+      metalness: 0.02,
     });
     const r15ViewerRightArmMat = new THREE.MeshStandardMaterial({
       map: textures.r15LeftArmTex,
-      roughness: 0.82,
-      metalness: 0.0,
+      roughness: 0.68,
+      metalness: 0.02,
     });
     const r15ViewerLeftLegMat = new THREE.MeshStandardMaterial({
       map: textures.r15RightLegTex,
-      roughness: 0.86,
+      roughness: 0.68,
       metalness: 0.02,
     });
     const r15ViewerRightLegMat = new THREE.MeshStandardMaterial({
       map: textures.r15LeftLegTex,
-      roughness: 0.86,
+      roughness: 0.68,
       metalness: 0.02,
     });
+
+    // Layered clothing materials (Layer 1 Legwear -> Layer 2 Base Top -> Layer 3 Bottoms -> Layer 4 Outerwear)
+    const r15ViewerLeftLegwearMat = makeLayerMat(
+      textures.r15LegwearRightLegTex,
+      0.82,
+      1,
+      isSheerLegwear,
+      0.25
+    );
+    const r15ViewerRightLegwearMat = makeLayerMat(
+      textures.r15LegwearLeftLegTex,
+      0.82,
+      1,
+      isSheerLegwear,
+      0.25
+    );
+    const r15TopTorsoMat = makeLayerMat(
+      textures.r15TopTorsoTex,
+      isSheerInnerTop ? 0.62 : 0.84,
+      2,
+      isSheerInnerTop,
+      0.35
+    );
+    const r15TopViewerLeftArmMat = makeLayerMat(
+      textures.r15TopRightArmTex,
+      isSheerInnerTop ? 0.62 : 0.82,
+      2,
+      isSheerInnerTop,
+      0.35
+    );
+    const r15TopViewerRightArmMat = makeLayerMat(
+      textures.r15TopLeftArmTex,
+      isSheerInnerTop ? 0.62 : 0.82,
+      2,
+      isSheerInnerTop,
+      0.35
+    );
+    const r15BottomsPelvisMat = makeLayerMat(textures.r15BottomsPelvisTex, 0.85, 3, false, 0.35);
+    const r15ViewerLeftBottomsMat = makeLayerMat(
+      textures.r15BottomsRightLegTex,
+      0.85,
+      3,
+      false,
+      0.35
+    );
+    const r15ViewerRightBottomsMat = makeLayerMat(
+      textures.r15BottomsLeftLegTex,
+      0.85,
+      3,
+      false,
+      0.35
+    );
+    const r15OuterTorsoMat = showOuterwearShell
+      ? makeLayerMat(textures.r15OuterTorsoTex!, isSheerOuter ? 0.56 : 0.86, 4, isSheerOuter, 0.35)
+      : null;
+    const r15OuterViewerLeftArmMat = showOuterwearShell
+      ? makeLayerMat(textures.r15OuterRightArmTex!, isSheerOuter ? 0.56 : 0.84, 4, isSheerOuter, 0.35)
+      : null;
+    const r15OuterViewerRightArmMat = showOuterwearShell
+      ? makeLayerMat(textures.r15OuterLeftArmTex!, isSheerOuter ? 0.56 : 0.84, 4, isSheerOuter, 0.35)
+      : null;
+
+    const addR15Shell = (
+      parent: THREE.Object3D,
+      baseMesh: THREE.Mesh,
+      sourceGeo: THREE.BufferGeometry,
+      offset: number,
+      mat: THREE.Material,
+      renderOrder: number,
+      clampBottom = false,
+      castShadow = true
+    ) => {
+      const shell = new THREE.Mesh(createInflatedShellGeometry(sourceGeo, offset, clampBottom), mat);
+      shell.position.copy(baseMesh.position);
+      shell.renderOrder = renderOrder;
+      shell.castShadow = castShadow;
+      shell.receiveShadow = true;
+      parent.add(shell);
+    };
 
     const upperWaistAtt = flipR15Att(upperTorsoPart, 'WaistRigAttachment');
     const lowerWaistAtt = flipR15Att(lowerTorsoPart, 'WaistRigAttachment');
@@ -2135,7 +3377,9 @@ export function createAvatarRig(
 
     const buildR15LegChain = (
       sideName: 'Left' | 'Right',
-      legMat: THREE.MeshStandardMaterial
+      legMat: THREE.MeshStandardMaterial,
+      legwearMat: THREE.MeshStandardMaterial,
+      bottomsMat: THREE.MeshStandardMaterial
     ) => {
       const upperLegPart = r15Parts[`${sideName}UpperLeg`];
       const lowerLegPart = r15Parts[`${sideName}LowerLeg`];
@@ -2156,14 +3400,29 @@ export function createAvatarRig(
       hip.add(upperMesh);
       attachOutline(upperMesh, 0.024);
 
+      if (showLegwearShell) {
+        addR15Shell(hip, upperMesh, upperGeo, 0.02, legwearMat, 1, false, !isSheerLegwear);
+      }
+      addR15Shell(hip, upperMesh, upperGeo, 0.052, bottomsMat, 3, false, true);
+
       const knee = new THREE.Group();
       knee.position.copy(legKneeAtt).sub(legHipAtt);
       hip.add(knee);
 
       let lowestY = knee.position.y;
+      let lowestInKnee = -0.75;
+      let calfCenterInKnee = -0.38;
+      let footW = 0.78;
+      let footD = 0.9;
+      let calfR = 0.36;
+      const upperLegSize = upperLegPart.size ?? [0.82, 1.0, 0.82];
+      const thighRadius = Math.max(0.32, upperLegSize[0] * 0.52);
+
       if (lowerLegPart) {
         const lowerKneeAtt = flipR15Att(lowerLegPart, `${sideName}KneeRigAttachment`);
         const lowerAnkleAtt = flipR15Att(lowerLegPart, `${sideName}AnkleRigAttachment`);
+        const lowerLegSize = lowerLegPart.size ?? [0.72, 0.9, 0.74];
+        calfR = Math.max(0.3, lowerLegSize[0] * 0.48);
 
         const lowerGeo = buildR15BodyGeometry(lowerLegPart);
         const lowerMesh = new THREE.Mesh(lowerGeo, legMat);
@@ -2173,8 +3432,15 @@ export function createAvatarRig(
         knee.add(lowerMesh);
         attachOutline(lowerMesh, 0.024);
 
+        if (showLegwearShell) {
+          addR15Shell(knee, lowerMesh, lowerGeo, 0.02, legwearMat, 1, false, !isSheerLegwear);
+        }
+        addR15Shell(knee, lowerMesh, lowerGeo, 0.052, bottomsMat, 3, false, true);
+
         const lowerBoxMinY = lowerGeo.boundingBox?.min.y ?? -0.5;
-        lowestY = Math.min(lowestY, knee.position.y + lowerMesh.position.y + lowerBoxMinY);
+        calfCenterInKnee = lowerMesh.position.y;
+        lowestInKnee = lowerMesh.position.y + lowerBoxMinY;
+        lowestY = Math.min(lowestY, knee.position.y + lowestInKnee);
 
         if (footPart) {
           const footAnkleAtt = flipR15Att(footPart, `${sideName}AnkleRigAttachment`);
@@ -2189,18 +3455,48 @@ export function createAvatarRig(
           knee.add(footMesh);
           attachOutline(footMesh, 0.024);
 
+          if (showLegwearShell) {
+            addR15Shell(knee, footMesh, footGeo, 0.02, legwearMat, 1, true, !isSheerLegwear);
+          }
+          addR15Shell(knee, footMesh, footGeo, 0.052, bottomsMat, 3, true, true);
+
           const footMinY = footGeo.boundingBox?.min.y ?? -0.25;
-          lowestY = Math.min(lowestY, knee.position.y + footMesh.position.y + footMinY);
+          const fSize = footPart.size ?? [0.76, 0.32, 0.88];
+          footW = fSize[0];
+          footD = fSize[2];
+          lowestInKnee = Math.min(lowestInKnee, footMesh.position.y + footMinY);
+          lowestY = Math.min(lowestY, knee.position.y + lowestInKnee);
         }
       }
 
       const restMinY = hip.position.y + lowestY;
-      return { hip, knee, restMinY };
+      return {
+        hip,
+        knee,
+        restMinY,
+        lowestInKnee,
+        calfCenterInKnee,
+        footW,
+        footD,
+        calfR,
+        thighPosY: -legHipAtt.y - upperLegSize[1] * 0.14,
+        thighRadius,
+      };
     };
 
     // Viewer's Left = Roblox Right leg; Viewer's Right = Roblox Left leg
-    const viewerLeftLegBuilt = buildR15LegChain('Right', r15ViewerLeftLegMat);
-    const viewerRightLegBuilt = buildR15LegChain('Left', r15ViewerRightLegMat);
+    const viewerLeftLegBuilt = buildR15LegChain(
+      'Right',
+      r15ViewerLeftLegMat,
+      r15ViewerLeftLegwearMat,
+      r15ViewerLeftBottomsMat
+    );
+    const viewerRightLegBuilt = buildR15LegChain(
+      'Left',
+      r15ViewerRightLegMat,
+      r15ViewerRightLegwearMat,
+      r15ViewerRightBottomsMat
+    );
 
     const minFootRelativeY = Math.min(viewerLeftLegBuilt.restMinY, viewerRightLegBuilt.restMinY);
     const worldTorsoY = -minFootRelativeY;
@@ -2223,6 +3519,29 @@ export function createAvatarRig(
     torsoGroup.add(torsoMesh);
     attachOutline(torsoMesh, 0.025);
 
+    addR15Shell(
+      torsoGroup,
+      torsoMesh,
+      upperTorsoGeo,
+      0.036,
+      r15TopTorsoMat,
+      2,
+      false,
+      !isSheerInnerTop
+    );
+    if (r15OuterTorsoMat) {
+      addR15Shell(
+        torsoGroup,
+        torsoMesh,
+        upperTorsoGeo,
+        0.072,
+        r15OuterTorsoMat,
+        4,
+        false,
+        !isSheerOuter
+      );
+    }
+
     const lowerTorsoGeo = buildR15BodyGeometry(lowerTorsoPart);
     const lowerTorsoMesh = new THREE.Mesh(lowerTorsoGeo, r15TorsoMat);
     lowerTorsoMesh.position.copy(lowerTorsoOffset);
@@ -2230,6 +3549,17 @@ export function createAvatarRig(
     lowerTorsoMesh.receiveShadow = true;
     torsoGroup.add(lowerTorsoMesh);
     attachOutline(lowerTorsoMesh, 0.025);
+
+    addR15Shell(
+      torsoGroup,
+      lowerTorsoMesh,
+      lowerTorsoGeo,
+      0.052,
+      r15BottomsPelvisMat,
+      3,
+      false,
+      true
+    );
 
     waistBeltMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), skinMaterial);
     waistBeltMesh.visible = false;
@@ -2265,16 +3595,8 @@ export function createAvatarRig(
 
     skirtMesh = new THREE.Mesh(createSkaterSkirtGeometry(), skirtMaterial);
     skirtMesh.position.set(0, lowerTorsoOffset.y + (lowerSize[1] * 0.32), lowerTorsoOffset.z);
-    skirtMesh.scale.set(
-      THREE.MathUtils.clamp((lowerSize[0] * 0.52) / 1.0, 0.62, 1.15),
-      1,
-      THREE.MathUtils.clamp((lowerSize[2] * 0.52) / 0.54, 0.62, 1.15)
-    );
-    skirtMesh.castShadow = true;
-    skirtMesh.receiveShadow = true;
-    skirtMesh.visible = config.bottomPreset === 'pleatedSkirt';
+    skirtMesh.visible = false;
     torsoGroup.add(skirtMesh);
-    attachOutline(skirtMesh, 0.022);
 
     // Head mounted cleanly on NeckRigAttachment
     const neckAtt = flipR15Att(upperTorsoPart, 'NeckRigAttachment', [0, 0.75, 0]);
@@ -2301,13 +3623,20 @@ export function createAvatarRig(
     headGroup.add(headMesh);
     attachOutline(headMesh, 0.026);
 
-    hairGroup = buildHairMeshGroup(config.hairStyle, hairMaterial);
+    hairGroup = buildHairMeshGroup(
+      config.hairStyle,
+      hairMaterial,
+      config.accessoryColor,
+      attachOutline
+    );
     hairGroup.position.set(0, headCenterY, 0);
     headGroup.add(hairGroup);
 
     const buildR15ArmChain = (
       sideName: 'Left' | 'Right',
-      armMat: THREE.MeshStandardMaterial
+      armMat: THREE.MeshStandardMaterial,
+      topArmMat: THREE.MeshStandardMaterial,
+      outerArmMat: THREE.MeshStandardMaterial | null
     ) => {
       const upperArmPart = r15Parts[`${sideName}UpperArm`];
       const lowerArmPart = r15Parts[`${sideName}LowerArm`];
@@ -2329,6 +3658,11 @@ export function createAvatarRig(
       shoulder.add(upperMesh);
       attachOutline(upperMesh, 0.024);
 
+      addR15Shell(shoulder, upperMesh, upperGeo, 0.036, topArmMat, 2, false, !isSheerInnerTop);
+      if (outerArmMat) {
+        addR15Shell(shoulder, upperMesh, upperGeo, 0.072, outerArmMat, 4, false, !isSheerOuter);
+      }
+
       const elbow = new THREE.Group();
       elbow.position.copy(armElbowAtt).sub(armShoulderAtt);
       shoulder.add(elbow);
@@ -2345,6 +3679,11 @@ export function createAvatarRig(
         lowerMesh.receiveShadow = true;
         elbow.add(lowerMesh);
         attachOutline(lowerMesh, 0.024);
+
+        addR15Shell(elbow, lowerMesh, lowerGeo, 0.036, topArmMat, 2, false, !isSheerInnerTop);
+        if (outerArmMat) {
+          addR15Shell(elbow, lowerMesh, lowerGeo, 0.072, outerArmMat, 4, false, !isSheerOuter);
+        }
 
         if (handPart) {
           const handWristAtt = flipR15Att(handPart, `${sideName}WristRigAttachment`);
@@ -2378,8 +3717,18 @@ export function createAvatarRig(
     };
 
     // Viewer's Left = Roblox Right Arm; Viewer's Right = Roblox Left Arm
-    const viewerLeftArmBuilt = buildR15ArmChain('Right', r15ViewerLeftArmMat);
-    const viewerRightArmBuilt = buildR15ArmChain('Left', r15ViewerRightArmMat);
+    const viewerLeftArmBuilt = buildR15ArmChain(
+      'Right',
+      r15ViewerLeftArmMat,
+      r15TopViewerLeftArmMat,
+      r15OuterViewerLeftArmMat
+    );
+    const viewerRightArmBuilt = buildR15ArmChain(
+      'Left',
+      r15ViewerRightArmMat,
+      r15TopViewerRightArmMat,
+      r15OuterViewerRightArmMat
+    );
     leftArm = { shoulder: viewerLeftArmBuilt.shoulder, elbow: viewerLeftArmBuilt.elbow };
     rightArm = { shoulder: viewerRightArmBuilt.shoulder, elbow: viewerRightArmBuilt.elbow };
 
@@ -2403,87 +3752,284 @@ export function createAvatarRig(
       rightGripPos: viewerLeftArmBuilt.gripInElbow,
     };
 
+    const torsoCenterY = (upperMaxY + lowerMinY) * 0.5;
     propBounds = {
       torsoW,
       torsoH,
+      torsoCenterY,
       chestFrontZ,
-      chestYOffset: -0.04,
+      chestYOffset: torsoCenterY + 0.04,
       chestXScale: THREE.MathUtils.clamp(torsoW / 1.92, 0.65, 1.15),
       propScaleFactor: THREE.MathUtils.clamp(torsoW / 1.82, 0.78, 1.08),
-      pelvisY: lowerMinY - 0.03,
-      pelvisZ: lowerTorsoOffset.z + (lowerSize[2] * 0.42),
+      pelvisY: lowerMinY + 0.02,
+      pelvisZ: lowerTorsoOffset.z + lowerSize[2] * 0.45,
+      pelvisBackY: lowerTorsoOffset.y - lowerSize[1] * 0.14,
+      pelvisBackZ: lowerTorsoOffset.z - lowerSize[2] * 0.34,
       worldTorsoY,
     };
+
+    clothingMetrics = {
+      waistY: lowerTorsoOffset.y + lowerSize[1] * 0.34,
+      waistZ: lowerTorsoOffset.z,
+      torsoW: lowerSize[0],
+      torsoH,
+      torsoCenterY,
+      torsoD: lowerSize[2],
+      showChest: config.showChest,
+      chestScale: config.scale,
+      collarPos: [neckAtt.x, neckAtt.y + 0.02, neckAtt.z],
+      backNeckPos: [neckAtt.x, neckAtt.y - 0.06, -chestFrontZ * 0.85],
+      chestFrontZ,
+      headCenterY,
+      headRadius: 0.56,
+      leftHipThighPos: [0, viewerLeftLegBuilt.thighPosY, 0],
+      rightHipThighPos: [0, viewerRightLegBuilt.thighPosY, 0],
+      thighRadius: viewerLeftLegBuilt.thighRadius,
+      leftKneeFootBottomY: viewerLeftLegBuilt.lowestInKnee,
+      rightKneeFootBottomY: viewerRightLegBuilt.lowestInKnee,
+      leftCalfCenterY: viewerLeftLegBuilt.calfCenterInKnee,
+      rightCalfCenterY: viewerRightLegBuilt.calfCenterInKnee,
+      footWidth: (viewerLeftLegBuilt.footW + viewerRightLegBuilt.footW) * 0.5,
+      footDepth: (viewerLeftLegBuilt.footD + viewerRightLegBuilt.footD) * 0.5,
+      calfRadius: (viewerLeftLegBuilt.calfR + viewerRightLegBuilt.calfR) * 0.5,
+      leftElbowForearmY: -0.34,
+      rightElbowForearmY: -0.34,
+      forearmRadius: config.bodyType === 'woman' ? 0.34 : 0.4,
+    };
   } else {
-    // Classic Roblox Blocky Body (or fallback while official R15 bundle loads)
-    const fallbackType: BodyType = config.bodyType === 'blocky' ? 'blocky' : config.bodyType;
-    const torsoMaterials = [
-      new THREE.MeshStandardMaterial({ map: textures.torsoSideRightTex, roughness: 0.84, metalness: 0.0 }),
-      new THREE.MeshStandardMaterial({ map: textures.torsoSideLeftTex, roughness: 0.84, metalness: 0.0 }),
-      new THREE.MeshStandardMaterial({ map: textures.torsoTopTex, roughness: 0.84, metalness: 0.0 }),
-      new THREE.MeshStandardMaterial({ map: textures.torsoBackTex, roughness: 0.84, metalness: 0.0 }),
-      new THREE.MeshStandardMaterial({ map: textures.torsoFrontTex, roughness: 0.84, metalness: 0.0 }),
-      new THREE.MeshStandardMaterial({ map: textures.torsoBackTex, roughness: 0.84, metalness: 0.0 }),
-    ];
+    // Classic Roblox Blocky / Woman Blocky Body (or fallback while official R15 bundle loads)
+    const fallbackType: BodyType = config.bodyType;
+    const isSheerLegwear = config.legwear === 'sheerStockings';
+    const isSheerInnerTop =
+      config.shirtPreset === 'meshTop' || config.shirtPreset === 'sheerBabydoll';
+    const isSheerOuter = config.outerwearPreset === 'sheerBabydoll';
+    const showLegwearShell = config.legwear !== 'none' || config.bottomPreset === 'shorts';
+    const showOuterwearShell = Boolean(textures.outerFrontTex);
 
-    const leftSleeveSideMat = new THREE.MeshStandardMaterial({
-      map: textures.sleeveTex,
-      roughness: 0.82,
-      metalness: 0.0,
-    });
-    const leftSleeveTopMat = new THREE.MeshStandardMaterial({
-      map: textures.sleeveTopTex,
-      roughness: 0.82,
-      metalness: 0.0,
-    });
-    const leftArmMaterials = [
-      leftSleeveSideMat,
-      leftSleeveSideMat,
-      leftSleeveTopMat,
-      leftArmSkinMaterial,
-      leftSleeveSideMat,
-      leftSleeveSideMat,
-    ];
+    const makeHiddenMat = () => new THREE.MeshBasicMaterial({ visible: false });
+    const makeClothFaceMat = (
+      map: THREE.Texture,
+      roughness: number,
+      layerOrder: number,
+      isTranslucent = false,
+      alphaCutout = 0.35
+    ) =>
+      new THREE.MeshStandardMaterial({
+        map,
+        roughness,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+        transparent: isTranslucent,
+        depthWrite: !isTranslucent,
+        alphaTest: isTranslucent ? 0.02 : alphaCutout,
+        polygonOffset: true,
+        polygonOffsetFactor: -layerOrder,
+        polygonOffsetUnits: -layerOrder,
+      });
 
-    const rightSleeveSideMat = new THREE.MeshStandardMaterial({
-      map: textures.rightSleeveTex,
-      roughness: 0.82,
-      metalness: 0.0,
-    });
-    const rightSleeveTopMat = new THREE.MeshStandardMaterial({
-      map: textures.rightSleeveTopTex,
-      roughness: 0.82,
-      metalness: 0.0,
-    });
-    const rightArmMaterials = [
-      rightSleeveSideMat,
-      rightSleeveSideMat,
-      rightSleeveTopMat,
-      rightArmSkinMaterial,
-      rightSleeveSideMat,
-      rightSleeveSideMat,
-    ];
-
-    const leftPantsMaterial = new THREE.MeshStandardMaterial({
-      map: textures.pantsTex,
-      roughness: 0.86,
+    // Base bare skin underbody materials
+    const torsoSkinFrontMat = new THREE.MeshStandardMaterial({
+      map: textures.skinTorsoFrontTex,
+      roughness: 0.68,
       metalness: 0.02,
     });
-    const rightPantsMaterial = new THREE.MeshStandardMaterial({
-      map: textures.rightPantsTex,
-      roughness: 0.86,
+    const torsoSkinBackMat = new THREE.MeshStandardMaterial({
+      map: textures.skinTorsoBackTex,
+      roughness: 0.68,
       metalness: 0.02,
     });
+    const torsoSkinMaterials = [
+      torsoSkinBackMat,
+      torsoSkinBackMat,
+      torsoSkinBackMat,
+      torsoSkinBackMat,
+      torsoSkinFrontMat,
+      torsoSkinBackMat,
+    ];
+
+    const leftArmSkinTexMat = new THREE.MeshStandardMaterial({
+      map: textures.skinLeftArmTex,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+    const rightArmSkinTexMat = new THREE.MeshStandardMaterial({
+      map: textures.skinRightArmTex,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+    const leftLegSkinMat = new THREE.MeshStandardMaterial({
+      map: textures.skinLeftLegTex,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+    const rightLegSkinMat = new THREE.MeshStandardMaterial({
+      map: textures.skinRightLegTex,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+
+    // Layer 2: Base Top materials (+0.036)
+    const buildTopFaceArray = (
+      sideR: THREE.Texture,
+      sideL: THREE.Texture,
+      top: THREE.Texture,
+      front: THREE.Texture,
+      back: THREE.Texture,
+      layerOrder: number,
+      isTranslucent: boolean
+    ) => {
+      const r = isTranslucent ? 0.6 : 0.84;
+      return [
+        makeClothFaceMat(sideR, r, layerOrder, isTranslucent, 0.35),
+        makeClothFaceMat(sideL, r, layerOrder, isTranslucent, 0.35),
+        makeClothFaceMat(top, r, layerOrder, isTranslucent, 0.35),
+        makeHiddenMat(),
+        makeClothFaceMat(front, r, layerOrder, isTranslucent, 0.35),
+        makeClothFaceMat(back, r, layerOrder, isTranslucent, 0.35),
+      ];
+    };
+
+    const buildArmClothArray = (
+      sleeve: THREE.Texture,
+      sleeveTop: THREE.Texture,
+      layerOrder: number,
+      isTranslucent: boolean
+    ) => {
+      const r = isTranslucent ? 0.6 : 0.82;
+      const sideMat = makeClothFaceMat(sleeve, r, layerOrder, isTranslucent, 0.35);
+      const topMat = makeClothFaceMat(sleeveTop, r, layerOrder, isTranslucent, 0.35);
+      return [sideMat, sideMat, topMat, makeHiddenMat(), sideMat, sideMat];
+    };
+
+    const buildLegClothArray = (
+      tex: THREE.Texture,
+      layerOrder: number,
+      isTranslucent: boolean,
+      alphaCutout: number
+    ) => {
+      const sideMat = makeClothFaceMat(tex, 0.85, layerOrder, isTranslucent, alphaCutout);
+      return [sideMat, sideMat, makeHiddenMat(), makeHiddenMat(), sideMat, sideMat];
+    };
+
+    const baseTopTorsoMaterials = buildTopFaceArray(
+      textures.torsoSideRightTex,
+      textures.torsoSideLeftTex,
+      textures.torsoTopTex,
+      textures.torsoFrontTex,
+      textures.torsoBackTex,
+      2,
+      isSheerInnerTop
+    );
+    const leftBaseSleeveMaterials = buildArmClothArray(
+      textures.sleeveTex,
+      textures.sleeveTopTex,
+      2,
+      isSheerInnerTop
+    );
+    const rightBaseSleeveMaterials = buildArmClothArray(
+      textures.rightSleeveTex,
+      textures.rightSleeveTopTex,
+      2,
+      isSheerInnerTop
+    );
+
+    const outerTorsoMaterials =
+      showOuterwearShell && textures.outerFrontTex
+        ? buildTopFaceArray(
+            textures.outerSideRightTex!,
+            textures.outerSideLeftTex!,
+            textures.outerTopTex!,
+            textures.outerFrontTex,
+            textures.outerBackTex!,
+            4,
+            isSheerOuter
+          )
+        : null;
+    const leftOuterSleeveMaterials =
+      showOuterwearShell && textures.outerSleeveTex
+        ? buildArmClothArray(
+            textures.outerSleeveTex,
+            textures.outerSleeveTopTex!,
+            4,
+            isSheerOuter
+          )
+        : null;
+    const rightOuterSleeveMaterials =
+      showOuterwearShell && textures.outerRightSleeveTex
+        ? buildArmClothArray(
+            textures.outerRightSleeveTex,
+            textures.outerRightSleeveTopTex!,
+            4,
+            isSheerOuter
+          )
+        : null;
+
+    const leftLegwearMaterials = buildLegClothArray(
+      textures.legwearLeftTex,
+      1,
+      isSheerLegwear,
+      0.25
+    );
+    const rightLegwearMaterials = buildLegClothArray(
+      textures.legwearRightTex,
+      1,
+      isSheerLegwear,
+      0.25
+    );
+    const leftPantsMaterials = buildLegClothArray(textures.pantsTex, 3, false, 0.35);
+    const rightPantsMaterials = buildLegClothArray(textures.rightPantsTex, 3, false, 0.35);
 
     torsoGroup = new THREE.Group();
     torsoGroup.position.set(0, 2.98, 0);
     bodyGroup.add(torsoGroup);
 
-    torsoMesh = new THREE.Mesh(createTorsoGeometry(fallbackType), torsoMaterials);
+    const torsoGeo = createTorsoGeometry(fallbackType, config);
+    torsoMesh = new THREE.Mesh(torsoGeo, torsoSkinMaterials);
     torsoMesh.castShadow = true;
     torsoMesh.receiveShadow = true;
     torsoGroup.add(torsoMesh);
-    attachOutline(torsoMesh, 0.028);
+    const torsoOutline = attachOutline(torsoMesh, 0.028);
+
+    const torsoTopShell = new THREE.Mesh(
+      createInflatedShellGeometry(torsoGeo, 0.034, false),
+      baseTopTorsoMaterials
+    );
+    torsoTopShell.renderOrder = 2;
+    torsoTopShell.castShadow = !isSheerInnerTop;
+    torsoTopShell.receiveShadow = true;
+    torsoGroup.add(torsoTopShell);
+
+    let torsoOuterShell: THREE.Mesh | null = null;
+    if (outerTorsoMaterials) {
+      torsoOuterShell = new THREE.Mesh(
+        createInflatedShellGeometry(torsoGeo, 0.070, false),
+        outerTorsoMaterials
+      );
+      torsoOuterShell.renderOrder = 4;
+      torsoOuterShell.castShadow = !isSheerOuter;
+      torsoOuterShell.receiveShadow = true;
+      torsoGroup.add(torsoOuterShell);
+    }
+
+    const basePositionsTorso = new Float32Array(torsoGeo.attributes.position.array);
+    const basePositionsTop = new Float32Array(torsoTopShell.geometry.attributes.position.array);
+    const basePositionsOuter = torsoOuterShell
+      ? new Float32Array(torsoOuterShell.geometry.attributes.position.array)
+      : null;
+    const basePositionsOutline = torsoOutline
+      ? new Float32Array(torsoOutline.geometry.attributes.position.array)
+      : null;
+
+    softBodyTorso = {
+      torsoMesh,
+      torsoTopShell,
+      torsoOuterShell,
+      torsoOutlineMesh: torsoOutline ?? null,
+      basePositionsTorso,
+      basePositionsTop,
+      basePositionsOuter,
+      basePositionsOutline,
+    };
 
     waistBeltMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), skinMaterial);
     waistBeltMesh.visible = false;
@@ -2491,11 +4037,8 @@ export function createAvatarRig(
 
     skirtMesh = new THREE.Mesh(createSkaterSkirtGeometry(), skirtMaterial);
     skirtMesh.position.set(0, -0.96, 0);
-    skirtMesh.castShadow = true;
-    skirtMesh.receiveShadow = true;
-    skirtMesh.visible = config.bottomPreset === 'pleatedSkirt';
+    skirtMesh.visible = false;
     torsoGroup.add(skirtMesh);
-    attachOutline(skirtMesh, 0.024);
 
     headGroup = new THREE.Group();
     headGroup.position.set(0, 1.0, 0);
@@ -2519,30 +4062,69 @@ export function createAvatarRig(
     headGroup.add(headMesh);
     attachOutline(headMesh, 0.026);
 
-    hairGroup = buildHairMeshGroup(config.hairStyle, hairMaterial);
+    hairGroup = buildHairMeshGroup(
+      config.hairStyle,
+      hairMaterial,
+      config.accessoryColor,
+      attachOutline
+    );
     hairGroup.position.set(0, 0.64, 0);
     headGroup.add(hairGroup);
 
     const armGeo = createArmGeometry(fallbackType);
-    const armX = fallbackType === 'woman' ? 1.38 : fallbackType === 'man' ? 1.48 : 1.51;
-    const armTilt = fallbackType === 'blocky' ? 0.015 : 0.028;
+    const armX =
+      fallbackType === 'woman'
+        ? 1.38
+        : fallbackType === 'womanBlocky'
+          ? 1.44
+          : fallbackType === 'man'
+            ? 1.48
+            : 1.51;
+    const armTilt =
+      fallbackType === 'blocky' || fallbackType === 'womanBlocky' ? 0.015 : 0.028;
 
     const buildUnifiedArm = (
       xPos: number,
       tiltZ: number,
-      mats: THREE.MeshStandardMaterial[]
+      skinMat: THREE.MeshStandardMaterial,
+      baseMats: THREE.Material[],
+      outerMats: THREE.Material[] | null
     ) => {
       const shoulder = new THREE.Group();
       shoulder.position.set(xPos, 0.96, 0);
       torsoGroup.add(shoulder);
 
-      const armMesh = new THREE.Mesh(armGeo, mats);
+      const armMesh = new THREE.Mesh(armGeo, skinMat);
       armMesh.position.set(0, -0.94, 0);
       armMesh.rotation.z = tiltZ;
       armMesh.castShadow = true;
       armMesh.receiveShadow = true;
       shoulder.add(armMesh);
       attachOutline(armMesh, 0.026);
+
+      const armBaseShell = new THREE.Mesh(
+        createInflatedShellGeometry(armGeo, 0.036, false),
+        baseMats
+      );
+      armBaseShell.position.copy(armMesh.position);
+      armBaseShell.rotation.z = tiltZ;
+      armBaseShell.renderOrder = 2;
+      armBaseShell.castShadow = !isSheerInnerTop;
+      armBaseShell.receiveShadow = true;
+      shoulder.add(armBaseShell);
+
+      if (outerMats) {
+        const armOuterShell = new THREE.Mesh(
+          createInflatedShellGeometry(armGeo, 0.072, false),
+          outerMats
+        );
+        armOuterShell.position.copy(armMesh.position);
+        armOuterShell.rotation.z = tiltZ;
+        armOuterShell.renderOrder = 4;
+        armOuterShell.castShadow = !isSheerOuter;
+        armOuterShell.receiveShadow = true;
+        shoulder.add(armOuterShell);
+      }
 
       const elbow = new THREE.Group();
       elbow.position.set(0, -0.98, 0);
@@ -2551,22 +4133,62 @@ export function createAvatarRig(
       return { shoulder, elbow };
     };
 
-    leftArm = buildUnifiedArm(-armX, -armTilt, leftArmMaterials);
-    rightArm = buildUnifiedArm(armX, armTilt, rightArmMaterials);
+    leftArm = buildUnifiedArm(
+      -armX,
+      -armTilt,
+      leftArmSkinTexMat,
+      leftBaseSleeveMaterials,
+      leftOuterSleeveMaterials
+    );
+    rightArm = buildUnifiedArm(
+      armX,
+      armTilt,
+      rightArmSkinTexMat,
+      rightBaseSleeveMaterials,
+      rightOuterSleeveMaterials
+    );
 
     const legX = fallbackType === 'woman' ? 0.52 : 0.5;
-    const buildLeg = (xPos: number, side: -1 | 1, legMat: THREE.MeshStandardMaterial) => {
+    const buildLeg = (
+      xPos: number,
+      side: -1 | 1,
+      skinMat: THREE.MeshStandardMaterial,
+      legwearMats: THREE.Material[],
+      bottomsMats: THREE.Material[]
+    ) => {
       const hip = new THREE.Group();
       hip.position.set(xPos, 2.0, 0);
       bodyGroup.add(hip);
 
       const legGeo = createLegGeometry(fallbackType, side);
-      const legMesh = new THREE.Mesh(legGeo, legMat);
+      const legMesh = new THREE.Mesh(legGeo, skinMat);
       legMesh.position.set(0, -1.0, 0);
       legMesh.castShadow = true;
       legMesh.receiveShadow = true;
       hip.add(legMesh);
       attachOutline(legMesh, 0.028);
+
+      if (showLegwearShell) {
+        const legwearShell = new THREE.Mesh(
+          createInflatedShellGeometry(legGeo, 0.02, true),
+          legwearMats
+        );
+        legwearShell.position.copy(legMesh.position);
+        legwearShell.renderOrder = 1;
+        legwearShell.castShadow = !isSheerLegwear;
+        legwearShell.receiveShadow = true;
+        hip.add(legwearShell);
+      }
+
+      const bottomsShell = new THREE.Mesh(
+        createInflatedShellGeometry(legGeo, 0.052, true),
+        bottomsMats
+      );
+      bottomsShell.position.copy(legMesh.position);
+      bottomsShell.renderOrder = 3;
+      bottomsShell.castShadow = true;
+      bottomsShell.receiveShadow = true;
+      hip.add(bottomsShell);
 
       const knee = new THREE.Group();
       knee.position.set(0, -1.0, 0);
@@ -2575,23 +4197,56 @@ export function createAvatarRig(
       return { hip, knee };
     };
 
-    leftLeg = buildLeg(-legX, -1, leftPantsMaterial);
-    rightLeg = buildLeg(legX, 1, rightPantsMaterial);
+    leftLeg = buildLeg(-legX, -1, leftLegSkinMat, leftLegwearMaterials, leftPantsMaterials);
+    rightLeg = buildLeg(legX, 1, rightLegSkinMat, rightLegwearMaterials, rightPantsMaterials);
 
     const torsoW = fallbackType === 'blocky' ? 2.0 : fallbackType === 'man' ? 2.04 : 1.92;
     const chestFrontZ = fallbackType === 'blocky' ? 0.5 : fallbackType === 'man' ? 0.54 : 0.51;
-    const pelvisZ = fallbackType === 'man' ? 0.38 : fallbackType === 'blocky' ? 0.36 : 0.35;
+    const pelvisZ = fallbackType === 'man' ? 0.45 : fallbackType === 'blocky' ? 0.43 : 0.42;
 
     propBounds = {
       torsoW,
       torsoH: 2.0,
+      torsoCenterY: 0,
       chestFrontZ,
       chestYOffset: 0,
       chestXScale: 1.0,
       propScaleFactor: 1.0,
-      pelvisY: -1.03,
+      pelvisY: -0.96,
       pelvisZ,
+      pelvisBackY: -0.8,
+      pelvisBackZ: -(fallbackType === 'man' ? 0.36 : 0.35),
       worldTorsoY: 2.98,
+    };
+
+    const legHalfW = fallbackType === 'woman' ? 0.58 : 0.5;
+    clothingMetrics = {
+      waistY: -0.94,
+      waistZ: 0,
+      torsoW,
+      torsoH: 2.0,
+      torsoCenterY: 0,
+      torsoD: chestFrontZ * 2,
+      showChest: config.showChest,
+      chestScale: config.scale,
+      collarPos: [0, 1.04, 0],
+      backNeckPos: [0, 0.94, -chestFrontZ * 0.85],
+      chestFrontZ,
+      headCenterY: 0.64,
+      headRadius: 0.58,
+      leftHipThighPos: [0, -0.44, 0],
+      rightHipThighPos: [0, -0.44, 0],
+      thighRadius: legHalfW,
+      leftKneeFootBottomY: -1.0,
+      rightKneeFootBottomY: -1.0,
+      leftCalfCenterY: -0.5,
+      rightCalfCenterY: -0.5,
+      footWidth: legHalfW * 1.95,
+      footDepth: legHalfW * 2.0,
+      calfRadius: legHalfW * 0.94,
+      leftElbowForearmY: -0.42,
+      rightElbowForearmY: -0.42,
+      forearmRadius: fallbackType === 'woman' ? 0.46 : 0.5,
     };
   }
 
@@ -2626,10 +4281,34 @@ export function createAvatarRig(
     headGroup.scale.setScalar(headScale);
   }
 
-  // Chest physics props (MeshPhysicalMaterial)
+  // Build modular 3D clothing, footwear, and accessories anchored accurately on torso/limbs/head
+  const clothing3D = buildClothing3DRig(
+    config,
+    {
+      torsoGroup,
+      headGroup,
+      leftShoulder: leftArm.shoulder,
+      rightShoulder: rightArm.shoulder,
+      leftElbow: leftArm.elbow,
+      rightElbow: rightArm.elbow,
+      leftHip: leftLeg.hip,
+      rightHip: rightLeg.hip,
+      leftKnee: leftLeg.knee,
+      rightKnee: rightLeg.knee,
+    },
+    clothingMetrics,
+    outlineMaterial
+  );
+  outlineMeshes.push(...clothing3D.outlineMeshes);
+
+  // Chest physics props (Bare Skin / Melon base + layered Base Top & Outerwear shells)
   const finish = getFinishProperties(config.finish);
   const propMaterial = new THREE.MeshPhysicalMaterial({
-    map: config.propMode === 'shirtSync' ? textures.torsoFrontTex : textures.melonRindTex,
+    map: config.propMode === 'shirtSync' ? null : textures.melonRindTex,
+    color:
+      config.propMode === 'shirtSync'
+        ? new THREE.Color(colors?.torsoColor ?? config.skinTone)
+        : new THREE.Color(0xffffff),
     roughness: finish.roughness,
     metalness: finish.metalness,
     clearcoat: finish.clearcoat,
@@ -2639,29 +4318,131 @@ export function createAvatarRig(
     envMapIntensity: 1.05,
   });
 
+  const isInnerTopTranslucent =
+    config.shirtPreset === 'meshTop' || config.shirtPreset === 'sheerBabydoll';
+  const propClothInnerMaterial = new THREE.MeshPhysicalMaterial({
+    map: textures.torsoFrontTex,
+    roughness: finish.roughness,
+    metalness: finish.metalness,
+    clearcoat: finish.clearcoat,
+    clearcoatRoughness: finish.clearcoatRoughness,
+    sheen: finish.sheen,
+    sheenColor: new THREE.Color(0xffffff),
+    envMapIntensity: 1.05,
+    side: THREE.DoubleSide,
+    transparent: isInnerTopTranslucent,
+    depthWrite: !isInnerTopTranslucent,
+    alphaTest: isInnerTopTranslucent ? 0.02 : 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  const isOuterTranslucent = config.outerwearPreset === 'sheerBabydoll';
+  const propClothOuterMaterial = new THREE.MeshPhysicalMaterial({
+    map: textures.outerFrontTex,
+    roughness: finish.roughness,
+    metalness: finish.metalness,
+    clearcoat: finish.clearcoat,
+    clearcoatRoughness: finish.clearcoatRoughness,
+    sheen: finish.sheen,
+    sheenColor: new THREE.Color(0xffffff),
+    envMapIntensity: 1.05,
+    side: THREE.DoubleSide,
+    transparent: isOuterTranslucent,
+    depthWrite: !isOuterTranslucent,
+    alphaTest: isOuterTranslucent ? 0.02 : 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+
   const stemMaterial = new THREE.MeshStandardMaterial({
     color: 0x48662a,
     roughness: 0.72,
     metalness: 0.02,
   });
 
-  const leftProp = buildPropSide('left', propMaterial, stemMaterial);
-  const rightProp = buildPropSide('right', propMaterial, stemMaterial);
+  const leftProp = buildPropSide(
+    'left',
+    propMaterial,
+    propClothInnerMaterial,
+    propClothOuterMaterial,
+    stemMaterial
+  );
+  const rightProp = buildPropSide(
+    'right',
+    propMaterial,
+    propClothInnerMaterial,
+    propClothOuterMaterial,
+    stemMaterial
+  );
   torsoGroup.add(leftProp.anchorGroup);
   torsoGroup.add(rightProp.anchorGroup);
 
+  // Rear 3D Ass Props (Bare Skin base + layered Bottoms cloth shell)
+  const assMaterial = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(colors?.torsoColor ?? config.skinTone),
+    roughness: finish.roughness,
+    metalness: finish.metalness,
+    clearcoat: finish.clearcoat,
+    clearcoatRoughness: finish.clearcoatRoughness,
+    sheen: finish.sheen,
+    sheenColor: new THREE.Color(0xffffff),
+    envMapIntensity: 1.05,
+  });
+  const assClothLeftMaterial = new THREE.MeshPhysicalMaterial({
+    map: textures.pantsTex,
+    roughness: 0.84,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    alphaTest: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const assClothRightMaterial = new THREE.MeshPhysicalMaterial({
+    map: textures.rightPantsTex,
+    roughness: 0.84,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    alphaTest: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const assLeft = buildAssSide('left', assMaterial, assClothLeftMaterial);
+  const assRight = buildAssSide('right', assMaterial, assClothRightMaterial);
+  torsoGroup.add(assLeft.anchorGroup);
+  torsoGroup.add(assRight.anchorGroup);
+
+  if (softBodyTorso && config.propMode === 'shirtSync') {
+    leftProp.anchorGroup.visible = false;
+    rightProp.anchorGroup.visible = false;
+    assLeft.anchorGroup.visible = false;
+    assRight.anchorGroup.visible = false;
+  }
+
   const cucumberMaterial = new THREE.MeshStandardMaterial({
-    map: config.cucumberColorMode === 'green' ? textures.cucumberTex : null,
-    color:
+    map:
       config.cucumberColorMode === 'green'
-        ? new THREE.Color(0xffffff)
-        : new THREE.Color(config.skinTone),
-    roughness: config.cucumberColorMode === 'green' ? 0.45 : 0.62,
+        ? textures.cucumberTex
+        : textures.cucumberSkinTex,
+    bumpMap: textures.cucumberBumpTex,
+    bumpScale: config.cucumberColorMode === 'green' ? 0.032 : 0.018,
+    color: new THREE.Color(0xffffff),
+    roughness: config.cucumberColorMode === 'green' ? 0.44 : 0.56,
     metalness: config.cucumberColorMode === 'green' ? 0.04 : 0.02,
+  });
+  const bulgeMaterial = new THREE.MeshStandardMaterial({
+    map: textures.bulgeFabricTex,
+    roughness: 0.85,
+    metalness: 0.02,
   });
   const cucumberProp = buildCucumberRig(
     cucumberMaterial,
     stemMaterial,
+    bulgeMaterial,
     attachOutline,
     config.cucumberShape,
     config.cucumberColorMode
@@ -2699,6 +4480,7 @@ export function createAvatarRig(
     bodyGroup,
     torsoGroup,
     torsoMesh,
+    softBodyTorso,
     waistBeltMesh,
     headGroup,
     hairGroup,
@@ -2712,13 +4494,22 @@ export function createAvatarRig(
     rightKnee: rightLeg.knee,
     leftProp,
     rightProp,
+    assLeft,
+    assRight,
     cucumberProp,
     skirtMesh,
     skirtMaterial,
     propMaterial,
+    propClothInnerMaterial,
+    propClothOuterMaterial,
+    assMaterial,
+    assClothLeftMaterial,
+    assClothRightMaterial,
     stemMaterial,
     skinMaterial,
     cucumberMaterial,
+    bulgeMaterial,
+    clothing3D,
     outlineMeshes,
     hasGear,
     propBounds,

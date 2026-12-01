@@ -9,6 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CucumberShape,
   FinishType,
+  isCucumberBulgeActive,
   PlayerInputState,
   RobloxBodyBundle,
   StudioConfig,
@@ -16,17 +17,24 @@ import {
 import {
   AvatarRigHandles,
   createAvatarRig,
+  createInflatedShellGeometry,
   createOutlineGeometry,
+  createTorsoGeometry,
+  deformTorsoSoftBody,
+  pushGeometryAlongNormals,
+  sculptAssCheekShape,
   sculptChestPropSag,
   sculptCucumberShape,
 } from '../utils/avatarBuilder';
 import { BaseplateHandles, buildBaseplate } from '../utils/baseplateBuilder';
 import {
+  applyAssProjectedUVs,
   applyChestProjectedUVs,
   applySphericalUVs,
   AvatarTextureBundle,
   createAvatarTextureBundle,
 } from '../utils/shirtTextures';
+import { updateClothingDynamics } from '../utils/clothingBuilder';
 import { RobloxImageCache, RobloxMeshCache } from '../utils/robloxAssets';
 
 export interface StudioViewportHandle {
@@ -243,6 +251,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       stridePhase: 0,
     });
     const prevPlayerPosRef = useRef({ x: 0, y: 0.04, z: 0 });
+    const lastTorsoSculptHashRef = useRef('');
 
     const createEmptyPendulumState = (): PendulumState => ({
       thetaX: 0,
@@ -262,10 +271,14 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
     const physicsRef = useRef<{
       left: PendulumState;
       right: PendulumState;
+      assLeft: PendulumState;
+      assRight: PendulumState;
       cucumber: PendulumState;
     }>({
       left: { ...createEmptyPendulumState(), thetaX: 0.04, thetaZ: -0.02 },
       right: { ...createEmptyPendulumState(), thetaX: 0.04, thetaZ: 0.02 },
+      assLeft: { ...createEmptyPendulumState(), thetaX: -0.02, thetaZ: -0.01 },
+      assRight: { ...createEmptyPendulumState(), thetaX: -0.02, thetaZ: 0.01 },
       cucumber: { ...createEmptyPendulumState(), thetaX: 0.05 },
     });
 
@@ -321,25 +334,76 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       const shapeScaleX = nextConfig.shape === 'oval' ? 0.9 : 1.0;
       const shapeScaleY = nextConfig.shape === 'oval' ? 1.16 : 1.0;
       const shapeScaleZ = nextConfig.shape === 'oval' ? 0.9 : 1.0;
-      const yBias = nextConfig.rigType === 'r15' ? -0.04 : 0;
-      const attachY = nextConfig.offsetY + yBias + pb.chestYOffset;
-      const attachZ = -nextConfig.offsetZ + (pb.chestFrontZ - 0.5);
+      const attachY = nextConfig.offsetY + pb.chestYOffset;
+      const attachZ = (-nextConfig.offsetZ - 0.6) + (pb.chestFrontZ - 0.12);
       const centerOffsetY = attachY;
       const torsoW = pb.torsoW;
       const torsoH = pb.torsoH;
       const propBaseScale = nextConfig.scale * pb.propScaleFactor;
 
       activeRig.waistBeltMesh.visible = false;
-      activeRig.skirtMesh.visible = nextConfig.bottomPreset === 'pleatedSkirt';
-      activeRig.skirtMaterial.color.set(nextConfig.bottomBgColor || '#18181b');
+      activeRig.skirtMesh.visible = false;
       for (const ol of activeRig.outlineMeshes) {
         ol.visible = nextConfig.showOutline;
       }
-      activeRig.propMaterial.map =
-        nextConfig.propMode === 'shirtSync'
-          ? activeBundle.torsoFrontTex
-          : activeBundle.melonRindTex;
+      const isShirtSync = nextConfig.propMode === 'shirtSync';
+
+      if (!rebuildAvatar && activeRig.softBodyTorso) {
+        const sculptHash = `${nextConfig.bodyType}_${nextConfig.scale}_${nextConfig.sag}_${nextConfig.shape}_${nextConfig.offsetX}_${nextConfig.offsetY}_${nextConfig.offsetZ}_${nextConfig.showChest}_${nextConfig.showAss}_${nextConfig.assScale}_${nextConfig.assSag}_${nextConfig.assShape}_${nextConfig.assOffsetX}_${nextConfig.assOffsetY}_${nextConfig.assOffsetZ}`;
+        if (lastTorsoSculptHashRef.current !== sculptHash) {
+          lastTorsoSculptHashRef.current = sculptHash;
+          const newTorsoGeo = createTorsoGeometry(nextConfig.bodyType, nextConfig);
+          activeRig.torsoMesh.geometry.dispose();
+          activeRig.torsoMesh.geometry = newTorsoGeo;
+          activeRig.softBodyTorso.basePositionsTorso = new Float32Array(newTorsoGeo.attributes.position.array);
+
+          const newTopGeo = createInflatedShellGeometry(newTorsoGeo, 0.034, false);
+          activeRig.softBodyTorso.torsoTopShell.geometry.dispose();
+          activeRig.softBodyTorso.torsoTopShell.geometry = newTopGeo;
+          activeRig.softBodyTorso.basePositionsTop = new Float32Array(newTopGeo.attributes.position.array);
+
+          if (activeRig.softBodyTorso.torsoOuterShell) {
+            const newOuterGeo = createInflatedShellGeometry(newTorsoGeo, 0.070, false);
+            activeRig.softBodyTorso.torsoOuterShell.geometry.dispose();
+            activeRig.softBodyTorso.torsoOuterShell.geometry = newOuterGeo;
+            activeRig.softBodyTorso.basePositionsOuter = new Float32Array(newOuterGeo.attributes.position.array);
+          }
+
+          if (activeRig.softBodyTorso.torsoOutlineMesh) {
+            const newOutlineGeo = createOutlineGeometry(newTorsoGeo, 0.028);
+            activeRig.softBodyTorso.torsoOutlineMesh.geometry.dispose();
+            activeRig.softBodyTorso.torsoOutlineMesh.geometry = newOutlineGeo;
+            activeRig.softBodyTorso.basePositionsOutline = new Float32Array(newOutlineGeo.attributes.position.array);
+          }
+        }
+      }
+
+      const isInnerSheer =
+        nextConfig.shirtPreset === 'meshTop' || nextConfig.shirtPreset === 'sheerBabydoll';
+      const isOuterSheer = nextConfig.outerwearPreset === 'sheerBabydoll';
+      const hasOuterLayer = Boolean(activeBundle.outerFrontTex);
+      const torsoSkinHex = nextConfig.robloxAvatar?.bodyColors.torsoColor ?? nextConfig.skinTone;
+
+      if (isShirtSync) {
+        activeRig.propMaterial.map = null;
+        activeRig.propMaterial.color.set(torsoSkinHex);
+      } else {
+        activeRig.propMaterial.map = activeBundle.melonRindTex;
+        activeRig.propMaterial.color.setHex(0xffffff);
+      }
       applyMaterialFinish(activeRig.propMaterial, nextConfig.finish);
+
+      activeRig.propClothInnerMaterial.map = activeBundle.torsoFrontTex;
+      activeRig.propClothInnerMaterial.transparent = isInnerSheer;
+      activeRig.propClothInnerMaterial.depthWrite = !isInnerSheer;
+      activeRig.propClothInnerMaterial.alphaTest = isInnerSheer ? 0.02 : 0.35;
+      applyMaterialFinish(activeRig.propClothInnerMaterial, nextConfig.finish);
+
+      activeRig.propClothOuterMaterial.map = activeBundle.outerFrontTex;
+      activeRig.propClothOuterMaterial.transparent = isOuterSheer;
+      activeRig.propClothOuterMaterial.depthWrite = !isOuterSheer;
+      activeRig.propClothOuterMaterial.alphaTest = isOuterSheer ? 0.02 : 0.35;
+      applyMaterialFinish(activeRig.propClothOuterMaterial, nextConfig.finish);
 
       const coneRad = Math.tan(THREE.MathUtils.degToRad(nextConfig.upperAngle)) * 0.85;
 
@@ -348,8 +412,10 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const xSign = side === 'left' ? -1 : 1;
         const xOff = xSign * nextConfig.offsetX * pb.chestXScale;
 
-        prop.anchorGroup.visible = nextConfig.showChest;
+        prop.anchorGroup.visible =
+          nextConfig.showChest && !(activeRig.softBodyTorso && isShirtSync);
         prop.anchorGroup.position.set(xOff, attachY, attachZ);
+        prop.anchorGroup.rotation.y = xSign * 0.085;
         prop.melonMesh.position.set(0, 0, 0);
         prop.hitProxy.position.set(0, 0, 0);
         prop.hitProxy.scale.set(
@@ -362,6 +428,14 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           propBaseScale * shapeScaleY,
           propBaseScale * shapeScaleZ
         );
+
+        prop.clothInnerMesh.visible = isShirtSync;
+        prop.clothInnerMesh.castShadow = !isInnerSheer;
+        prop.clothInnerMesh.scale.copy(prop.melonMesh.scale);
+
+        prop.clothOuterMesh.visible = isShirtSync && hasOuterLayer;
+        prop.clothOuterMesh.castShadow = !isOuterSheer;
+        prop.clothOuterMesh.scale.copy(prop.melonMesh.scale);
 
         prop.stemGroup.visible = nextConfig.propMode === 'classicMelon' && nextConfig.addStem;
         prop.stemGroup.position.set(0, 0.48, 0);
@@ -377,21 +451,45 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           prop.melonMesh.geometry,
           prop.basePositions,
           nextConfig.sag,
-          nextConfig.shape
+          nextConfig.shape,
+          side
         );
 
-        if (nextConfig.propMode === 'shirtSync') {
-          applyChestProjectedUVs(prop.melonMesh.geometry, {
+        if (isShirtSync) {
+          const uvOpts = {
             centerOffsetX: xOff,
             centerOffsetY,
             torsoW,
             torsoH,
+            torsoCenterY: pb.torsoCenterY,
             radius: 0.5,
             scaleX: propBaseScale * shapeScaleX,
             scaleY: propBaseScale * shapeScaleY,
             cropToChest: nextConfig.cropToChest,
             wrapSides: nextConfig.wrapSides,
-          });
+          };
+
+          sculptChestPropSag(
+            prop.clothInnerMesh.geometry,
+            prop.clothInnerBasePositions,
+            nextConfig.sag,
+            nextConfig.shape,
+            side
+          );
+          pushGeometryAlongNormals(prop.clothInnerMesh.geometry, 0.014, false);
+          applyChestProjectedUVs(prop.clothInnerMesh.geometry, uvOpts);
+
+          if (hasOuterLayer) {
+            sculptChestPropSag(
+              prop.clothOuterMesh.geometry,
+              prop.clothOuterBasePositions,
+              nextConfig.sag,
+              nextConfig.shape,
+              side
+            );
+            pushGeometryAlongNormals(prop.clothOuterMesh.geometry, 0.03, false);
+            applyChestProjectedUVs(prop.clothOuterMesh.geometry, uvOpts);
+          }
         } else {
           applySphericalUVs(prop.melonMesh.geometry);
         }
@@ -400,25 +498,104 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       updateSide('left');
       updateSide('right');
 
-      // Update cucumber body part below torso between the legs
+      // Update rear 3D Ass Props + layered bottoms cloth shell
+      activeRig.assMaterial.color.set(torsoSkinHex);
+      applyMaterialFinish(activeRig.assMaterial, nextConfig.finish);
+      activeRig.assClothLeftMaterial.map = activeBundle.pantsTex;
+      activeRig.assClothLeftMaterial.needsUpdate = true;
+      activeRig.assClothRightMaterial.map = activeBundle.rightPantsTex;
+      activeRig.assClothRightMaterial.needsUpdate = true;
+
+      const assBaseScale = nextConfig.assScale * pb.propScaleFactor;
+      const assAttachY = pb.pelvisBackY + nextConfig.assOffsetY;
+      const assAttachZ = pb.pelvisBackZ - nextConfig.assOffsetZ;
+      const showAssCloth = nextConfig.assClothMode === 'matchBottoms';
+
+      const updateAssSide = (side: 'left' | 'right') => {
+        const ass = side === 'left' ? activeRig.assLeft : activeRig.assRight;
+        const xSign = side === 'left' ? -1 : 1;
+        const xOff = xSign * nextConfig.assOffsetX * pb.chestXScale;
+
+        ass.anchorGroup.visible =
+          nextConfig.showAss && !(activeRig.softBodyTorso && isShirtSync);
+        ass.anchorGroup.position.set(xOff, assAttachY, assAttachZ);
+        ass.anchorGroup.rotation.y = -xSign * 0.075;
+        ass.cheekMesh.scale.setScalar(assBaseScale);
+        ass.hitProxy.scale.setScalar(assBaseScale);
+
+        sculptAssCheekShape(
+          ass.cheekMesh.geometry,
+          ass.basePositions,
+          nextConfig.assSag,
+          nextConfig.assShape,
+          side
+        );
+
+        ass.clothMesh.visible = showAssCloth;
+        ass.clothMesh.scale.copy(ass.cheekMesh.scale);
+        if (showAssCloth) {
+          sculptAssCheekShape(
+            ass.clothMesh.geometry,
+            ass.clothBasePositions,
+            nextConfig.assSag,
+            nextConfig.assShape,
+            side
+          );
+          pushGeometryAlongNormals(ass.clothMesh.geometry, 0.016, false);
+          applyAssProjectedUVs(ass.clothMesh.geometry, {
+            side,
+            bottomPreset: nextConfig.bottomPreset,
+          });
+        }
+      };
+
+      updateAssSide('left');
+      updateAssSide('right');
+
+      // Update cucumber body part below torso between the legs (or swap to clothed bulge)
+      const bulgeActive = isCucumberBulgeActive(nextConfig);
       const cucumberPitchRad = THREE.MathUtils.degToRad(nextConfig.cucumberPitch);
       activeRig.cucumberProp.anchorGroup.visible = nextConfig.showCucumber;
       activeRig.cucumberProp.anchorGroup.position.set(0, pb.pelvisY, pb.pelvisZ);
+
+      activeRig.cucumberProp.meshGroup.visible = nextConfig.showCucumber && !bulgeActive;
       activeRig.cucumberProp.meshGroup.rotation.x = cucumberPitchRad;
       const girthScale = nextConfig.cucumberScale * nextConfig.cucumberThickness;
       const lenScale = nextConfig.cucumberScale * nextConfig.cucumberLength;
       activeRig.cucumberProp.meshGroup.scale.set(girthScale, girthScale, lenScale);
-      activeRig.cucumberProp.calyxMesh.visible = nextConfig.cucumberColorMode === 'green';
+      activeRig.cucumberProp.calyxMesh.visible =
+        nextConfig.cucumberColorMode === 'green' && !bulgeActive;
+      activeRig.cucumberProp.outlineMesh.visible = nextConfig.showOutline && !bulgeActive;
+
+      activeRig.cucumberProp.bulgeGroup.visible = nextConfig.showCucumber && bulgeActive;
+      activeRig.cucumberProp.bulgeGroup.position.set(0, 0.02, 0.04);
+      const bulgeWidth =
+        THREE.MathUtils.clamp(0.76 + 0.32 * nextConfig.cucumberScale, 0.68, 1.32) *
+        THREE.MathUtils.clamp(0.78 + 0.26 * nextConfig.cucumberThickness, 0.72, 1.28);
+      const bulgeDepth = THREE.MathUtils.clamp(
+        0.76 + 0.34 * nextConfig.cucumberScale,
+        0.68,
+        1.35
+      );
+      activeRig.cucumberProp.bulgeGroup.scale.set(bulgeWidth, bulgeDepth, bulgeDepth);
+      activeRig.cucumberProp.bulgeOutlineMesh.visible = nextConfig.showOutline && bulgeActive;
+
+      activeRig.bulgeMaterial.map = activeBundle.bulgeFabricTex;
+      activeRig.bulgeMaterial.needsUpdate = true;
 
       if (nextConfig.cucumberColorMode === 'skin') {
-        activeRig.cucumberMaterial.map = null;
-        activeRig.cucumberMaterial.color.set(nextConfig.skinTone);
-        activeRig.cucumberMaterial.roughness = 0.62;
+        activeRig.cucumberMaterial.map = activeBundle.cucumberSkinTex;
+        activeRig.cucumberMaterial.bumpMap = activeBundle.cucumberBumpTex;
+        activeRig.cucumberMaterial.bumpScale = 0.018;
+        activeRig.cucumberMaterial.color.setHex(0xffffff);
+        activeRig.cucumberMaterial.roughness = 0.56;
         activeRig.cucumberMaterial.metalness = 0.02;
       } else {
         activeRig.cucumberMaterial.map = activeBundle.cucumberTex;
+        activeRig.cucumberMaterial.bumpMap = activeBundle.cucumberBumpTex;
+        activeRig.cucumberMaterial.bumpScale = 0.032;
         activeRig.cucumberMaterial.color.setHex(0xffffff);
-        activeRig.cucumberMaterial.roughness = 0.45;
+        activeRig.cucumberMaterial.roughness = 0.44;
         activeRig.cucumberMaterial.metalness = 0.04;
       }
       activeRig.cucumberMaterial.needsUpdate = true;
@@ -439,11 +616,11 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
       activeRig.cucumberProp.gizmoGroup.visible =
         nextConfig.showGizmos && nextConfig.showCucumber;
-      activeRig.cucumberProp.gizmoGroup.rotation.x = cucumberPitchRad;
+      activeRig.cucumberProp.gizmoGroup.rotation.x = bulgeActive ? 0 : cucumberPitchRad;
       activeRig.cucumberProp.tetherLine.visible =
         nextConfig.showGizmos && nextConfig.showCucumber;
       activeRig.cucumberProp.axisNeedle.visible =
-        nextConfig.showGizmos && nextConfig.showCucumber;
+        nextConfig.showGizmos && nextConfig.showCucumber && !bulgeActive;
       activeRig.cucumberProp.coneMesh.scale.set(coneRad * 0.75, 0.7, coneRad * 0.75);
     };
 
@@ -469,11 +646,24 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         p.cucumber.omegaZ += 3.2 * j;
         p.cucumber.velY += 3.2 * j;
         p.cucumber.velZ += 2.2 * j;
+
+        const aj = Math.max(0.6, configRef.current.assJiggle);
+        p.assLeft.omegaX -= 7.2 * aj;
+        p.assLeft.omegaZ -= 3.8 * aj;
+        p.assLeft.velY += 4.0 * aj;
+        p.assLeft.velZ -= 2.4 * aj;
+
+        p.assRight.omegaX -= 7.8 * aj;
+        p.assRight.omegaZ += 3.8 * aj;
+        p.assRight.velY += 4.2 * aj;
+        p.assRight.velZ -= 2.5 * aj;
       },
       resetPhysics: () => {
         physicsRef.current = {
           left: createEmptyPendulumState(),
           right: createEmptyPendulumState(),
+          assLeft: createEmptyPendulumState(),
+          assRight: createEmptyPendulumState(),
           cucumber: createEmptyPendulumState(),
         };
       },
@@ -754,7 +944,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       const raycaster = new THREE.Raycaster();
       raycaster.layers.set(1);
       const pointerNdc = new THREE.Vector2();
-      let activeDragSide: 'left' | 'right' | 'cucumber' | null = null;
+      let activeDragSide: 'left' | 'right' | 'cucumber' | 'assLeft' | 'assRight' | null = null;
       let lastPointerX = 0;
       let lastPointerY = 0;
       let lastHoverCheck = 0;
@@ -773,8 +963,18 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         if (activeRig.rightProp.anchorGroup.visible) {
           targets.push(activeRig.rightProp.hitProxy);
         }
+        if (activeRig.assLeft.anchorGroup.visible) {
+          targets.push(activeRig.assLeft.hitProxy);
+        }
+        if (activeRig.assRight.anchorGroup.visible) {
+          targets.push(activeRig.assRight.hitProxy);
+        }
         if (activeRig.cucumberProp.anchorGroup.visible) {
-          targets.push(activeRig.cucumberProp.hitProxy);
+          targets.push(
+            activeRig.cucumberProp.bulgeGroup.visible
+              ? activeRig.cucumberProp.bulgeHitProxy
+              : activeRig.cucumberProp.hitProxy
+          );
         }
         return targets;
       };
@@ -786,7 +986,12 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         raycaster.setFromCamera(pointerNdc, camera);
         const hits = raycaster.intersectObjects(getHitTargets(activeRig), false);
         if (hits.length > 0) {
-          const hitSide = hits[0].object.userData.propSide as 'left' | 'right' | 'cucumber';
+          const hitSide = hits[0].object.userData.propSide as
+            | 'left'
+            | 'right'
+            | 'cucumber'
+            | 'assLeft'
+            | 'assRight';
           activeDragSide = hitSide;
           lastPointerX = e.clientX;
           lastPointerY = e.clientY;
@@ -811,13 +1016,14 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           lastPointerY = e.clientY;
 
           const state = physicsRef.current[activeDragSide];
-          const j = Math.max(0.5, configRef.current.jiggle);
+          const isAssDrag = activeDragSide === 'assLeft' || activeDragSide === 'assRight';
+          const j = Math.max(0.5, isAssDrag ? configRef.current.assJiggle : configRef.current.jiggle);
           state.omegaZ += dx * 0.38 * j;
           state.omegaX += dy * 0.38 * j;
           state.omegaY += dx * 0.2 * j;
           state.velX += dx * 0.045 * j;
           state.velY -= dy * 0.055 * j;
-          state.velZ += Math.hypot(dx, dy) * 0.025 * j;
+          state.velZ += Math.hypot(dx, dy) * (isAssDrag ? -0.025 : 0.025) * j;
           return;
         }
 
@@ -879,7 +1085,108 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       let prevTorsoPitch = 0;
       let prevTorsoPitchVel = 0;
 
-      const stepPendulum = (
+      const stepSoftBodyTissue = (
+        state: PendulumState,
+        dt: number,
+        accelX: number,
+        accelY: number,
+        accelPitch: number,
+        torsoYawVel: number,
+        cfg: StudioConfig,
+        sideFactor: number = 1.0,
+        jiggleOverride?: number,
+        isGlute: boolean = false
+      ) => {
+        const j = jiggleOverride ?? cfg.jiggle;
+        const scale = isGlute ? (cfg.assScale ?? 1.0) : (cfg.scale ?? 1.0);
+        const sag = isGlute ? (cfg.assSag ?? 0) : (cfg.sag ?? 0);
+        const grav = cfg.gravity ?? 1.0;
+
+        // Physical mass scaling nonlinearly with volume (scale^2.2)
+        const mass = (isGlute ? 0.38 : 0.44) * Math.pow(Math.max(0.35, scale), 2.2);
+
+        // Biological tissue resonant frequency (~3.6 - 4.2 Hz)
+        const freqHz = isGlute ? 4.2 : 3.8;
+        const omega0 = 2 * Math.PI * freqHz;
+        const kLinear = mass * omega0 * omega0 * (0.8 + 0.4 * (1 / Math.max(0.5, j)));
+
+        // Calibrated critical damping for smooth settling without jitter (zeta ~ 0.36 .. 0.45)
+        const zeta = THREE.MathUtils.clamp(0.36 + cfg.damping * 0.28, 0.25, 0.75);
+        const cLinear = 2 * zeta * Math.sqrt(mass * kLinear);
+
+        // Resting downward gravity sag (equilibrium droop when stationary)
+        const restSag = (0.038 * grav + 0.028 * sag) * scale;
+
+        // Displacement relative to resting sag position
+        const deltaSagY = state.dispY - (-restSag);
+
+        // Asymmetric vertical elasticity: upward compression against ribcage is strain-hardened; downward stretch is soft elastic
+        const kAsymmetricY =
+          deltaSagY > 0
+            ? kLinear * (1 + 2.4 * Math.min(2.0, deltaSagY / Math.max(0.04, scale)))
+            : kLinear * (1 - 0.32 * Math.min(1.0, Math.abs(deltaSagY) / Math.max(0.04, scale)));
+
+        // Inertial and spring forces
+        const forceX = -kLinear * state.dispX - accelX * (mass * 0.65 * j);
+        const forceY = -kAsymmetricY * deltaSagY - accelY * (mass * 0.85 * j);
+        const forceZ = -kLinear * 1.15 * state.dispZ - accelPitch * (mass * 0.55 * j);
+
+        // Accelerations
+        const aX = (forceX - cLinear * state.velX) / mass;
+        const aY = (forceY - cLinear * state.velY) / mass;
+        const aZ = (forceZ - cLinear * state.velZ) / mass;
+
+        // Integration
+        state.velX += aX * dt;
+        state.velY += aY * dt;
+        state.velZ += aZ * dt;
+
+        state.dispX += state.velX * dt;
+        state.dispY += state.velY * dt;
+        state.dispZ += state.velZ * dt;
+
+        // Rotational secondary tilt dynamics (pitch, roll, yaw coupling)
+        const rotInertia = mass * 0.08;
+        const rotK = rotInertia * Math.pow(2 * Math.PI * 3.4, 2);
+        const rotDamp = 2 * zeta * Math.sqrt(rotInertia * rotK);
+
+        const torqueX = -rotK * state.thetaX - accelY * (0.35 * j) - accelPitch * (0.28 * j);
+        const torqueZ = -rotK * state.thetaZ - accelX * (0.42 * j * sideFactor);
+        const torqueY = -(rotK * 0.6) * state.twistY - torsoYawVel * (0.32 * j);
+
+        state.omegaX += ((torqueX - rotDamp * state.omegaX) / rotInertia) * dt;
+        state.omegaZ += ((torqueZ - rotDamp * state.omegaZ) / rotInertia) * dt;
+        state.omegaY += ((torqueY - (rotDamp + 0.4) * state.omegaY) / rotInertia) * dt;
+
+        state.thetaX += state.omegaX * dt;
+        state.thetaZ += state.omegaZ * dt;
+        state.twistY += state.omegaY * dt;
+
+        // Dynamic limits
+        const maxDisp = (0.16 + 0.14 * j) * scale;
+        const dispMag = Math.hypot(state.dispX, state.dispY + restSag, state.dispZ);
+        if (dispMag > maxDisp && dispMag > 1e-5) {
+          const ratio = maxDisp / dispMag;
+          state.dispX *= ratio;
+          state.dispY = -restSag + (state.dispY + restSag) * ratio;
+          state.dispZ *= ratio;
+          state.velX *= 0.65;
+          state.velY *= 0.65;
+          state.velZ *= 0.65;
+        }
+
+        const coneLimit = THREE.MathUtils.degToRad(cfg.upperAngle);
+        const coneAngle = Math.hypot(state.thetaX, state.thetaZ);
+        if (coneAngle > coneLimit && coneAngle > 1e-5) {
+          const ratio = coneLimit / coneAngle;
+          state.thetaX *= ratio;
+          state.thetaZ *= ratio;
+          state.omegaX *= 0.6;
+          state.omegaZ *= 0.6;
+        }
+      };
+
+      const stepCucumber = (
         state: PendulumState,
         dt: number,
         accelX: number,
@@ -894,7 +1201,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const gScale = 20 * cfg.gravity + 14 * j;
         const damping = 0.85 + cfg.damping * 1.45;
 
-        // Coupled rotational jiggle + restoring spring
         const torqueX = -gScale * Math.sin(state.thetaX) - accelY * (0.72 * j) - accelPitch * (0.35 * j);
         const torqueZ = -gScale * Math.sin(state.thetaZ) - accelX * (0.78 * j);
         const torqueY = -(14 + 4 * j) * state.twistY - torsoYawVel * (0.95 * j);
@@ -907,18 +1213,13 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         state.thetaZ += state.omegaZ * dt;
         state.twistY += state.omegaY * dt;
 
-        // 3D elastic center spring displacement
         const springK = 145 + 65 * j;
         const linDamp = 1.6 + cfg.damping * 2.1;
         const forceX = -springK * state.dispX - accelX * (0.042 * j);
         const forceY =
-          -springK * 0.88 * state.dispY -
-          accelY * (0.056 * j) -
-          (cfg.gravity - 1.0) * 1.1;
+          -springK * 0.88 * state.dispY - accelY * (0.056 * j) - (cfg.gravity - 1.0) * 1.1;
         const forceZ =
-          -springK * 1.12 * state.dispZ -
-          accelPitch * (0.042 * j) +
-          Math.abs(accelY) * (0.014 * j);
+          -springK * 1.12 * state.dispZ - accelPitch * (0.042 * j) + Math.abs(accelY) * (0.014 * j);
 
         state.velX += (forceX - linDamp * state.velX) * dt;
         state.velY += (forceY - linDamp * state.velY) * dt;
@@ -932,35 +1233,18 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const dispMag = Math.hypot(state.dispX, state.dispY, state.dispZ);
         if (dispMag > maxDisp && dispMag > 1e-5) {
           const inv = maxDisp / dispMag;
-          const nx = state.dispX / dispMag;
-          const ny = state.dispY / dispMag;
-          const nz = state.dispZ / dispMag;
           state.dispX *= inv;
           state.dispY *= inv;
           state.dispZ *= inv;
-          const radialV = state.velX * nx + state.velY * ny + state.velZ * nz;
-          if (radialV > 0) {
-            state.velX -= 1.45 * radialV * nx;
-            state.velY -= 1.45 * radialV * ny;
-            state.velZ -= 1.45 * radialV * nz;
-          }
         }
 
-        // BallSocket UpperAngle cone limit enforcement
         const coneAngle = Math.hypot(state.thetaX, state.thetaZ);
         if (coneAngle > coneLimit && coneAngle > 1e-5) {
-          const nx = state.thetaX / coneAngle;
-          const nz = state.thetaZ / coneAngle;
-          state.thetaX = nx * coneLimit;
-          state.thetaZ = nz * coneLimit;
-          const radialVel = state.omegaX * nx + state.omegaZ * nz;
-          if (radialVel > 0) {
-            state.omegaX -= 1.38 * radialVel * nx;
-            state.omegaZ -= 1.38 * radialVel * nz;
-          }
+          const inv = coneLimit / coneAngle;
+          state.thetaX *= inv;
+          state.thetaZ *= inv;
         }
 
-        // Twist limit clamp
         if (state.twistY > twistLimit) {
           state.twistY = twistLimit;
           if (state.omegaY > 0) state.omegaY *= -0.35;
@@ -1049,10 +1333,18 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           let legSwing = 0;
           let armSwingL = 0;
           let armSwingR = 0;
-          let armRaiseOut = 0;
+          let armRaiseOutL = 0;
+          let armRaiseOutR = 0;
+          let shoulderYawL = 0;
+          let shoulderYawR = 0;
           let kneeBendL = 0;
           let kneeBendR = 0;
-          let elbowBend = cfg.rigType === 'r15' ? -0.14 : 0;
+          let elbowBendL = cfg.rigType === 'r15' ? -0.14 : 0;
+          let elbowBendR = cfg.rigType === 'r15' ? -0.14 : 0;
+          let clothTugPulse = 0;
+          let sleeveFiddlePulse = 0;
+          let strapTouchPulse = 0;
+          let hairTuckPulse = 0;
 
           if (cfg.motionMode === 'idle') {
             bodyY = Math.sin(simTime * 2.1) * 0.03;
@@ -1062,27 +1354,67 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
             let behavior = cfg.idleBehavior;
             let phaseT = simTime;
+            let segDuration = 4.5;
+            const isCycled = behavior === 'auto' || behavior === 'clothAuto';
+
             if (behavior === 'auto') {
-              const cycle = simTime % 17.5;
-              if (cycle < 3.5) {
+              const cycle = simTime % 28.0;
+              if (cycle < 3.0) {
                 behavior = 'breathing';
-              } else if (cycle < 8.5) {
+                phaseT = cycle;
+                segDuration = 3.0;
+              } else if (cycle < 7.2) {
+                behavior = 'adjustHem';
+                phaseT = cycle - 3.0;
+                segDuration = 4.2;
+              } else if (cycle < 11.7) {
                 behavior = 'lookAround';
-                phaseT = cycle - 3.5;
-              } else if (cycle < 13.0) {
+                phaseT = cycle - 7.2;
+                segDuration = 4.5;
+              } else if (cycle < 15.9) {
+                behavior = 'pullSleeves';
+                phaseT = cycle - 11.7;
+                segDuration = 4.2;
+              } else if (cycle < 19.9) {
                 behavior = 'stretch';
-                phaseT = cycle - 8.5;
+                phaseT = cycle - 15.9;
+                segDuration = 4.0;
+              } else if (cycle < 24.1) {
+                behavior = 'tuckHair';
+                phaseT = cycle - 19.9;
+                segDuration = 4.2;
               } else {
                 behavior = 'liftDrop';
-                phaseT = cycle - 13.0;
+                phaseT = cycle - 24.1;
+                segDuration = 3.9;
+              }
+            } else if (behavior === 'clothAuto') {
+              const cycle = simTime % 18.0;
+              segDuration = 4.5;
+              if (cycle < 4.5) {
+                behavior = 'adjustHem';
+                phaseT = cycle;
+              } else if (cycle < 9.0) {
+                behavior = 'pullSleeves';
+                phaseT = cycle - 4.5;
+              } else if (cycle < 13.5) {
+                behavior = 'adjustStrap';
+                phaseT = cycle - 9.0;
+              } else {
+                behavior = 'tuckHair';
+                phaseT = cycle - 13.5;
               }
             }
 
+            const clothEnv = isCycled
+              ? Math.sin(THREE.MathUtils.clamp(phaseT / segDuration, 0, 1) * Math.PI)
+              : 0.5 + 0.5 * Math.sin(simTime * 1.45);
+            const smoothEnv = Math.pow(Math.max(0, clothEnv), 0.72);
+
             if (behavior === 'lookAround') {
-              const envelope =
-                cfg.idleBehavior === 'auto'
-                  ? Math.sin(THREE.MathUtils.clamp(phaseT / 5.0, 0, 1) * Math.PI)
-                  : 1;
+              const envelope = isCycled
+                ? Math.sin(THREE.MathUtils.clamp(phaseT / segDuration, 0, 1) * Math.PI)
+                : 1;
               const scan = Math.sin(phaseT * 1.45);
               headYaw = scan * 0.44 * envelope;
               headPitch = Math.sin(phaseT * 2.9) * 0.08 * envelope;
@@ -1090,20 +1422,20 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               torsoYaw = scan * 0.14 * envelope;
               torsoSwayX = Math.sin(phaseT * 0.9) * 0.04 * envelope;
             } else if (behavior === 'stretch') {
-              const stretchWave =
-                cfg.idleBehavior === 'auto'
-                  ? Math.sin(THREE.MathUtils.clamp(phaseT / 4.5, 0, 1) * Math.PI)
-                  : Math.max(0, Math.sin(simTime * 1.4));
+              const stretchWave = isCycled
+                ? Math.sin(THREE.MathUtils.clamp(phaseT / segDuration, 0, 1) * Math.PI)
+                : Math.max(0, Math.sin(simTime * 1.4));
               const lift = Math.pow(Math.max(0, stretchWave), 0.78);
               bodyY += lift * 0.09;
               torsoPitch = -lift * 0.16;
               headPitch = -lift * 0.22;
               armSwingL = lift * 2.15;
               armSwingR = -lift * 2.15;
-              armRaiseOut = lift * 0.45;
-              elbowBend = cfg.rigType === 'r15' ? -0.35 * lift : 0;
+              armRaiseOutL = lift * 0.45;
+              armRaiseOutR = lift * 0.45;
+              elbowBendL = cfg.rigType === 'r15' ? -0.35 * lift : 0;
+              elbowBendR = elbowBendL;
             } else if (behavior === 'liftDrop') {
-              // Periodic smooth posture/heel lift followed by a quick natural gravity drop
               const subCycle = phaseT % 2.2;
               let liftAmt = 0;
               if (subCycle < 0.75) {
@@ -1116,16 +1448,80 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               bodyY += liftAmt * 0.22;
               torsoPitch = -liftAmt * 0.09;
               headPitch = liftAmt * 0.05;
-              armRaiseOut = liftAmt * 0.14;
+              armRaiseOutL = liftAmt * 0.14;
+              armRaiseOutR = liftAmt * 0.14;
               if (cfg.rigType === 'r15') {
                 kneeBendL = liftAmt * 0.08;
                 kneeBendR = liftAmt * 0.08;
               }
+            } else if (behavior === 'adjustHem') {
+              // Tug & smooth skirt/hoodie hem with both hands
+              const tug = Math.max(0, Math.sin(phaseT * 4.4)) * smoothEnv;
+              torsoPitch = 0.09 * smoothEnv + tug * 0.03;
+              headPitch = 0.16 * smoothEnv;
+              torsoSwayX = Math.sin(phaseT * 1.8) * 0.03 * smoothEnv;
+              armSwingL = (0.44 - tug * 0.14) * smoothEnv;
+              armSwingR = -(0.44 - tug * 0.14) * smoothEnv;
+              armRaiseOutL = -0.18 * smoothEnv;
+              armRaiseOutR = -0.18 * smoothEnv;
+              elbowBendL = -(0.56 + tug * 0.22) * smoothEnv;
+              elbowBendR = -(0.56 + tug * 0.22) * smoothEnv;
+              clothTugPulse = tug;
+            } else if (behavior === 'pullSleeves') {
+              // Reach across to tug & straighten opposite sleeve cuff / arm warmer
+              const pull = (0.5 + 0.5 * Math.sin(phaseT * 4.2)) * smoothEnv;
+              torsoYaw = 0.12 * smoothEnv;
+              headYaw = 0.22 * smoothEnv;
+              headPitch = 0.15 * smoothEnv;
+              armSwingL = 0.48 * smoothEnv;
+              armRaiseOutL = -0.14 * smoothEnv;
+              elbowBendL = -0.62 * smoothEnv;
+              armSwingR = -(0.68 + pull * 0.16) * smoothEnv;
+              armRaiseOutR = -(0.46 + pull * 0.08) * smoothEnv;
+              shoulderYawR = 0.35 * smoothEnv;
+              elbowBendR = -(0.88 + pull * 0.22) * smoothEnv;
+              sleeveFiddlePulse = pull;
+            } else if (behavior === 'adjustStrap') {
+              // Fiddle with collar / choker / hoodie drawstrings near upper chest
+              const fiddle = (0.5 + 0.5 * Math.sin(phaseT * 4.0)) * smoothEnv;
+              headPitch = 0.1 * smoothEnv;
+              headYaw = 0.14 * smoothEnv;
+              headRoll = 0.1 * smoothEnv;
+              armSwingL = (0.98 + fiddle * 0.12) * smoothEnv;
+              armRaiseOutL = -0.28 * smoothEnv;
+              shoulderYawL = -0.22 * smoothEnv;
+              elbowBendL = -(1.18 + fiddle * 0.18) * smoothEnv;
+              armSwingR = -0.14 * smoothEnv;
+              strapTouchPulse = fiddle;
+            } else if (behavior === 'tuckHair') {
+              // Tuck hair / adjust hair bows or cat-ear headband gently
+              const pat = (0.5 + 0.5 * Math.sin(phaseT * 3.6)) * smoothEnv;
+              headRoll = -0.16 * smoothEnv;
+              headYaw = -0.18 * smoothEnv;
+              armSwingR = -(1.38 + pat * 0.16) * smoothEnv;
+              armRaiseOutR = (0.24 - pat * 0.06) * smoothEnv;
+              elbowBendR = -(1.28 + pat * 0.16) * smoothEnv;
+              hairTuckPulse = pat;
+            } else if (behavior === 'checkSocks') {
+              // Lift foot slightly & smooth thigh-highs / leg warmers
+              const smoothWave = Math.sin(phaseT * 2.2) * 0.5 + 0.5;
+              const e = Math.pow(smoothWave, 0.8);
+              torsoPitch = 0.18 * e;
+              headPitch = 0.24 * e;
+              legSwing = 0.42 * e;
+              kneeBendL = cfg.rigType === 'r15' ? 0.65 * e : 0;
+              armSwingL = 0.68 * e;
+              armSwingR = -0.68 * e;
+              armRaiseOutL = -0.14 * e;
+              armRaiseOutR = -0.14 * e;
+              elbowBendL = -0.45 * e;
+              elbowBendR = -0.45 * e;
             }
 
-            // Cucumber idle animation behaviors
+            // Cucumber idle animation behaviors (subtly damped when swapped to clothed bulge)
             if (cfg.showCucumber && cfg.cucumberIdleMode !== 'still') {
-              const j = Math.max(0.55, cfg.jiggle);
+              const bulgeDamp = isCucumberBulgeActive(cfg) ? 0.25 : 1.0;
+              const j = Math.max(0.55, cfg.jiggle) * bulgeDamp;
               const spd = cfg.cucumberIdleSpeed;
               const cuk = physicsRef.current.cucumber;
 
@@ -1175,7 +1571,8 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             if (cfg.rigType === 'r15') {
               kneeBendL = Math.max(0, -Math.cos(p)) * 0.55;
               kneeBendR = Math.max(0, Math.cos(p)) * 0.55;
-              elbowBend = -0.25;
+              elbowBendL = -0.25;
+              elbowBendR = -0.25;
             }
           } else if (cfg.motionMode === 'sprint') {
             const p = simTime * 10.6;
@@ -1189,7 +1586,8 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             if (cfg.rigType === 'r15') {
               kneeBendL = Math.max(0, -Math.cos(p)) * 0.95;
               kneeBendR = Math.max(0, Math.cos(p)) * 0.95;
-              elbowBend = -0.68;
+              elbowBendL = -0.68;
+              elbowBendR = -0.68;
             }
           } else if (cfg.motionMode === 'bounce') {
             const p = simTime * 4.4;
@@ -1201,14 +1599,18 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             if (cfg.rigType === 'r15') {
               kneeBendL = hop * 0.35;
               kneeBendR = hop * 0.35;
-              elbowBend = -0.4;
+              elbowBendL = -0.4;
+              elbowBendR = -0.4;
             }
           } else if (cfg.motionMode === 'pose') {
             if (cfg.poseSeed !== lastSeenPoseSeed) {
               lastSeenPoseSeed = cfg.poseSeed;
               const j = Math.max(0.5, cfg.jiggle);
+              const aj = Math.max(0.5, cfg.assJiggle);
               physicsRef.current.left.omegaX += 3.5 * j;
               physicsRef.current.right.omegaX += 3.5 * j;
+              physicsRef.current.assLeft.omegaX -= 3.2 * aj;
+              physicsRef.current.assRight.omegaX -= 3.2 * aj;
               physicsRef.current.cucumber.omegaX += 3.2 * j;
             }
             const target = computeRandomPose(cfg.poseSeed, cfg.rigType === 'r15');
@@ -1239,10 +1641,12 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             legSwing = poseBlend.legSwing;
             armSwingL = poseBlend.armSwingL;
             armSwingR = poseBlend.armSwingR;
-            armRaiseOut = poseBlend.armRaiseOut;
+            armRaiseOutL = poseBlend.armRaiseOut;
+            armRaiseOutR = poseBlend.armRaiseOut;
             kneeBendL = poseBlend.kneeBendL;
             kneeBendR = poseBlend.kneeBendR;
-            elbowBend = poseBlend.elbowBend;
+            elbowBendL = poseBlend.elbowBend;
+            elbowBendR = poseBlend.elbowBend;
           }
 
           rig.bodyGroup.position.y = bodyY;
@@ -1263,12 +1667,12 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             rig.hasGear && cfg.motionMode === 'idle' && cfg.idleBehavior !== 'stretch'
               ? -Math.max(0.55, armSwingL + 0.55)
               : -armSwingL,
-            0,
-            -armRaiseOut
+            shoulderYawL,
+            -armRaiseOutL
           );
-          rig.rightShoulder.rotation.set(armSwingR, 0, armRaiseOut);
-          rig.leftElbow.rotation.x = elbowBend;
-          rig.rightElbow.rotation.x = elbowBend;
+          rig.rightShoulder.rotation.set(armSwingR, shoulderYawR, armRaiseOutR);
+          rig.leftElbow.rotation.x = elbowBendL;
+          rig.rightElbow.rotation.x = elbowBendR;
 
           // Keep contact shadow anchored & subtly scaled by jump height
           const shadowScale = THREE.MathUtils.clamp(1 - bodyY * 0.35, 0.65, 1.0);
@@ -1290,18 +1694,19 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           prevTorsoPitchVel = pitchVel;
 
           const yawVel = torsoYaw * 2.5;
-          stepPendulum(physicsRef.current.left, dt, accelX, accelY, accelPitch, yawVel, cfg);
-          stepPendulum(
+          stepSoftBodyTissue(physicsRef.current.left, dt, accelX, accelY, accelPitch, yawVel, cfg, -1.0);
+          stepSoftBodyTissue(
             physicsRef.current.right,
             dt,
             accelX,
             accelY * 1.05,
             accelPitch,
             -yawVel,
-            cfg
+            cfg,
+            1.0
           );
 
-          stepPendulum(
+          stepCucumber(
             physicsRef.current.cucumber,
             dt,
             accelX * 0.85,
@@ -1310,24 +1715,49 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             yawVel * 0.7,
             cfg
           );
+          stepSoftBodyTissue(
+            physicsRef.current.assLeft,
+            dt,
+            accelX,
+            accelY,
+            -accelPitch * 0.9,
+            -yawVel * 0.85,
+            cfg,
+            -1.0,
+            cfg.assJiggle,
+            true
+          );
+          stepSoftBodyTissue(
+            physicsRef.current.assRight,
+            dt,
+            accelX,
+            accelY * 1.05,
+            -accelPitch * 0.9,
+            yawVel * 0.85,
+            cfg,
+            1.0,
+            cfg.assJiggle,
+            true
+          );
 
           const applyPropTransform = (
             swingGroup: THREE.Group,
-            tetherLine: THREE.Line,
+            tetherLine: THREE.Line | null,
             st: PendulumState,
-            stretchAmount = 1.0
+            stretchAmount = 1.0,
+            jiggleFactor = cfg.jiggle
           ) => {
             swingGroup.position.set(st.dispX, st.dispY, st.dispZ);
             swingGroup.rotation.set(st.thetaX, st.twistY, st.thetaZ);
             const stretchY = THREE.MathUtils.clamp(
-              1 + (st.velY * 0.024 - st.dispY * 0.45) * Math.min(1.8, cfg.jiggle) * stretchAmount,
+              1 + (st.velY * 0.024 - st.dispY * 0.45) * Math.min(1.8, jiggleFactor) * stretchAmount,
               0.84,
               1.18
             );
             const squashXZ = 1 / Math.sqrt(stretchY);
             swingGroup.scale.set(squashXZ, stretchY, squashXZ);
 
-            if (cfg.showGizmos && tetherLine.visible) {
+            if (cfg.showGizmos && tetherLine && tetherLine.visible) {
               const posAttr = tetherLine.geometry.attributes.position as THREE.BufferAttribute;
               posAttr.setXYZ(1, st.dispX, st.dispY, st.dispZ);
               posAttr.needsUpdate = true;
@@ -1345,11 +1775,111 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             physicsRef.current.right
           );
           applyPropTransform(
+            rig.assLeft.swingGroup,
+            null,
+            physicsRef.current.assLeft,
+            0.78,
+            cfg.assJiggle
+          );
+          applyPropTransform(
+            rig.assRight.swingGroup,
+            null,
+            physicsRef.current.assRight,
+            0.78,
+            cfg.assJiggle
+          );
+          applyPropTransform(
             rig.cucumberProp.swingGroup,
             rig.cucumberProp.tetherLine,
             physicsRef.current.cucumber,
-            0.45
+            isCucumberBulgeActive(cfg) ? 0.22 : 0.45
           );
+
+          // Compute hydrostatic squash & stretch for soft-body tissue
+          const restSagL = (0.038 * cfg.gravity + 0.028 * cfg.sag) * cfg.scale;
+          const squashYL = THREE.MathUtils.clamp(
+            1 + (physicsRef.current.left.velY * 0.016 + (physicsRef.current.left.dispY + restSagL) * 0.38),
+            0.84,
+            1.18
+          );
+          const squashXZL = 1 / Math.sqrt(squashYL);
+
+          const squashYR = THREE.MathUtils.clamp(
+            1 + (physicsRef.current.right.velY * 0.016 + (physicsRef.current.right.dispY + restSagL) * 0.38),
+            0.84,
+            1.18
+          );
+          const squashXZR = 1 / Math.sqrt(squashYR);
+
+          const breatheAmt = Math.sin(simTime * 2.1);
+
+          if (rig.softBodyTorso) {
+            deformTorsoSoftBody(rig.softBodyTorso, {
+              time: simTime,
+              dt,
+              leftDispX: physicsRef.current.left.dispX,
+              leftDispY: physicsRef.current.left.dispY,
+              leftDispZ: physicsRef.current.left.dispZ,
+              leftThetaX: physicsRef.current.left.thetaX,
+              leftThetaZ: physicsRef.current.left.thetaZ,
+              leftSquashXZ: squashXZL,
+              leftSquashY: squashYL,
+              rightDispX: physicsRef.current.right.dispX,
+              rightDispY: physicsRef.current.right.dispY,
+              rightDispZ: physicsRef.current.right.dispZ,
+              rightThetaX: physicsRef.current.right.thetaX,
+              rightThetaZ: physicsRef.current.right.thetaZ,
+              rightSquashXZ: squashXZR,
+              rightSquashY: squashYR,
+              assLeftDispY: physicsRef.current.assLeft.dispY,
+              assLeftDispZ: physicsRef.current.assLeft.dispZ,
+              assRightDispY: physicsRef.current.assRight.dispY,
+              assRightDispZ: physicsRef.current.assRight.dispZ,
+              breatheAmt,
+              chestScale: cfg.scale,
+              showChest: cfg.showChest,
+              showAss: cfg.showAss,
+              assScale: cfg.assScale,
+            });
+          }
+
+          const clothSpeed =
+            cfg.motionMode === 'sprint'
+              ? 4.2
+              : cfg.motionMode === 'walk'
+                ? 2.2
+                : cfg.motionMode === 'bounce'
+                  ? 1.6
+                  : 0.15;
+          updateClothingDynamics(rig.clothing3D, {
+            time: simTime,
+            dt,
+            moveSpeed: clothSpeed,
+            velY,
+            torsoSwayX,
+            torsoPitch,
+            torsoYaw,
+            headPitch,
+            headRoll,
+            leftLegSwing: legSwing,
+            rightLegSwing: -legSwing,
+            clothTugPulse,
+            sleeveFiddlePulse,
+            strapTouchPulse,
+            hairTuckPulse,
+            bulgeTentOffset: isCucumberBulgeActive(cfg)
+              ? THREE.MathUtils.clamp(0.08 * cfg.cucumberScale * cfg.cucumberThickness, 0.05, 0.16)
+              : 0,
+            assTentOffset: cfg.showAss
+              ? THREE.MathUtils.clamp(
+                  0.16 * cfg.assScale +
+                    Math.max(0, cfg.assOffsetZ) * 0.4 -
+                    physicsRef.current.assLeft.dispZ * 0.35,
+                  0.06,
+                  0.42
+                )
+              : 0,
+          });
         }
 
         composer.render();
@@ -1426,12 +1956,26 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
     }, [
       config.rigType,
       config.bodyType,
+      config.showChest,
       config.skinTone,
+      config.femaleFace,
       config.hairStyle,
+      config.hairColor,
       config.shirtPreset,
       config.shirtBgColor,
+      config.outerwearPreset,
+      config.outerwearBgColor,
       config.bottomPreset,
       config.bottomBgColor,
+      config.legwear,
+      config.legwearColor,
+      config.footwear,
+      config.footwearColor,
+      config.chokerStyle,
+      config.headAccessory,
+      config.armWarmers,
+      config.thighGarters,
+      config.accessoryColor,
       config.shirtGraphicText,
       config.customShirtUrl,
       config.shirtUploadMode,
@@ -1464,6 +2008,14 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       config.upperAngle,
       config.showGizmos,
       config.showOutline,
+      config.showAss,
+      config.assShape,
+      config.assClothMode,
+      config.assScale,
+      config.assSag,
+      config.assOffsetX,
+      config.assOffsetY,
+      config.assOffsetZ,
       config.showCucumber,
       config.cucumberScale,
       config.cucumberLength,
@@ -1471,6 +2023,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       config.cucumberPitch,
       config.cucumberShape,
       config.cucumberColorMode,
+      config.cucumberBulgeMode,
     ]);
 
     return (

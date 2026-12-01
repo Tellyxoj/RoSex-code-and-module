@@ -1,33 +1,106 @@
 export type RigType = 'r15' | 'r6';
-export type BodyType = 'woman' | 'blocky' | 'man';
+export type BodyType = 'woman' | 'womanBlocky' | 'blocky' | 'man';
 export type PropMode = 'shirtSync' | 'classicMelon';
 export type PropShape = 'sphere' | 'oval' | 'teardrop' | 'wide' | 'pointed' | 'plump';
 export type FinishType = 'fabric' | 'smooth' | 'glossy' | 'chrome';
 export type MotionMode = 'idle' | 'walk' | 'sprint' | 'bounce' | 'pose';
-export type IdleBehavior = 'auto' | 'breathing' | 'lookAround' | 'stretch' | 'liftDrop';
+export type IdleBehavior =
+  | 'auto'
+  | 'clothAuto'
+  | 'breathing'
+  | 'lookAround'
+  | 'stretch'
+  | 'liftDrop'
+  | 'adjustHem'
+  | 'pullSleeves'
+  | 'adjustStrap'
+  | 'tuckHair'
+  | 'checkSocks';
 export type CameraPreset = 'threeQuarter' | 'front' | 'side' | 'closeup';
 export type ShirtPresetId =
+  | 'oversizedHoodie'
+  | 'graphicTee'
+  | 'knitCardigan'
+  | 'oversizedSweater'
+  | 'camisole'
   | 'cutoutHoodie'
   | 'stripedCropHoodie'
-  | 'heart'
   | 'cropTop'
   | 'dress'
-  | 'jacket'
+  | 'heart'
   | 'tankTop'
   | 'flannel'
   | 'stripes'
   | 'hoodie'
+  | 'jacket'
+  | 'meshTop'
+  | 'laceBralette'
+  | 'satinCorset'
+  | 'sheerBabydoll'
+  | 'strappyHarness'
   | 'custom'
   | 'roblox';
+export type OuterwearPresetId =
+  | 'none'
+  | 'knitCardigan'
+  | 'jacket'
+  | 'flannel'
+  | 'oversizedHoodie'
+  | 'cutoutHoodie'
+  | 'oversizedSweater'
+  | 'sheerBabydoll';
 export type BottomPresetId =
-  | 'dolphinShorts'
+  | 'tennisSkirt'
   | 'pleatedSkirt'
+  | 'tulleSkirt'
+  | 'dolphinShorts'
+  | 'momJeans'
+  | 'wideLegPants'
   | 'pants'
   | 'sweats'
   | 'shorts'
+  | 'lacePanties'
+  | 'garterBriefs'
   | 'roblox';
+export type LegwearId =
+  | 'none'
+  | 'thighHighSolid'
+  | 'thighHighStriped'
+  | 'fishnets'
+  | 'sheerStockings'
+  | 'legWarmers';
+export type FootwearId = 'none' | 'platformBoots' | 'maryJanes' | 'canvasSneakers';
+export type ChokerStyle = 'none' | 'ribbon' | 'leatherSpiked' | 'silverChain';
+export type HeadAccessoryStyle = 'none' | 'hairBows' | 'hairClips' | 'catEars';
+export type AestheticPresetId =
+  | 'pastelSoft'
+  | 'gothAlt'
+  | 'androCasual'
+  | 'kawaiiAnime'
+  | 'laceLingerie'
+  | 'satinCorsetSet'
+  | 'sheerBabydollSet'
+  | 'dolphinSet'
+  | 'skaterSet';
 export type ShirtUploadMode = 'auto' | 'uvTemplate' | 'chestGraphic';
-export type HairStyle = 'bacon' | 'bob' | 'none';
+export type FemaleFaceStyle =
+  | 'sweet'
+  | 'kawaii'
+  | 'baddie'
+  | 'catSmile'
+  | 'aquaPop'
+  | 'happyBlush'
+  | 'wink'
+  | 'sleek'
+  | 'classicSmile';
+export type HairStyle =
+  | 'longWaves'
+  | 'wolfCut'
+  | 'twinTails'
+  | 'messyBun'
+  | 'bob'
+  | 'bacon'
+  | 'none';
 export type MelonTint = 'classic' | 'crimson' | 'golden';
 export type ChestPresetId =
   | 'maxRealism'
@@ -36,9 +109,12 @@ export type ChestPresetId =
   | 'smallPerky'
   | 'oldSaggy'
   | 'custom';
+export type AssShape = 'peach' | 'round' | 'heart' | 'wide' | 'perky';
+export type AssClothMode = 'matchBottoms' | 'bare';
 export type CucumberShape = 'curved' | 'straight' | 'thick' | 'tapered' | 'bulbed' | 'long';
 export type CucumberColorMode = 'skin' | 'green';
 export type CucumberIdleMode = 'twitch' | 'sway' | 'bob' | 'pulse' | 'tremble' | 'still';
+export type CucumberBulgeMode = 'auto' | 'bulge' | 'exposed';
 export type BaseplateTheme = 'classicGrey' | 'classicGreen' | 'darkSlate';
 
 export type RobloxAssetCategory =
@@ -157,7 +233,9 @@ export interface StudioConfig {
   rigType: RigType;
   bodyType: BodyType;
   skinTone: string;
+  femaleFace: FemaleFaceStyle;
   hairStyle: HairStyle;
+  hairColor: string;
   showOutline: boolean;
   motionMode: MotionMode;
   idleBehavior: IdleBehavior;
@@ -173,8 +251,19 @@ export interface StudioConfig {
   propMode: PropMode;
   shirtPreset: ShirtPresetId;
   shirtBgColor: string;
+  outerwearPreset: OuterwearPresetId;
+  outerwearBgColor: string;
   bottomPreset: BottomPresetId;
   bottomBgColor: string;
+  legwear: LegwearId;
+  legwearColor: string;
+  footwear: FootwearId;
+  footwearColor: string;
+  chokerStyle: ChokerStyle;
+  headAccessory: HeadAccessoryStyle;
+  armWarmers: boolean;
+  thighGarters: boolean;
+  accessoryColor: string;
   shirtGraphicText: string;
   customShirtUrl: string | null;
   customShirtName: string | null;
@@ -206,6 +295,17 @@ export interface StudioConfig {
   jiggle: number;
   showGizmos: boolean;
 
+  // Rear Ass Prop (anchored on back pelvis)
+  showAss: boolean;
+  assShape: AssShape;
+  assClothMode: AssClothMode;
+  assScale: number;
+  assSag: number;
+  assOffsetX: number;
+  assOffsetY: number;
+  assOffsetZ: number;
+  assJiggle: number;
+
   // Cucumber Body Part (below torso between legs)
   showCucumber: boolean;
   cucumberScale: number;
@@ -216,6 +316,7 @@ export interface StudioConfig {
   cucumberColorMode: CucumberColorMode;
   cucumberIdleMode: CucumberIdleMode;
   cucumberIdleSpeed: number;
+  cucumberBulgeMode: CucumberBulgeMode;
 }
 
 export interface SavedConfigPreset {
@@ -250,10 +351,10 @@ export const CHEST_PRESETS: ChestPresetDefinition[] = [
     id: 'maxRealism',
     label: 'Max Realism',
     patch: {
-      shape: 'teardrop',
+      shape: 'plump',
       scale: 1.04,
       sag: 0.28,
-      offsetX: 0.49,
+      offsetX: 0.47,
       offsetY: 0.2,
       offsetZ: -0.6,
       upperAngle: 32,
@@ -270,7 +371,7 @@ export const CHEST_PRESETS: ChestPresetDefinition[] = [
       shape: 'teardrop',
       scale: 1.12,
       sag: 0.34,
-      offsetX: 0.5,
+      offsetX: 0.48,
       offsetY: 0.18,
       offsetZ: -0.62,
       upperAngle: 42,
@@ -287,7 +388,7 @@ export const CHEST_PRESETS: ChestPresetDefinition[] = [
       shape: 'plump',
       scale: 1.48,
       sag: 0.42,
-      offsetX: 0.56,
+      offsetX: 0.54,
       offsetY: 0.14,
       offsetZ: -0.68,
       upperAngle: 56,
@@ -304,8 +405,8 @@ export const CHEST_PRESETS: ChestPresetDefinition[] = [
       shape: 'pointed',
       scale: 0.78,
       sag: 0.0,
-      offsetX: 0.46,
-      offsetY: 0.34,
+      offsetX: 0.45,
+      offsetY: 0.32,
       offsetZ: -0.56,
       upperAngle: 20,
       twistLimit: 12,
@@ -321,7 +422,7 @@ export const CHEST_PRESETS: ChestPresetDefinition[] = [
       shape: 'oval',
       scale: 1.16,
       sag: 0.88,
-      offsetX: 0.53,
+      offsetX: 0.51,
       offsetY: -0.06,
       offsetZ: -0.58,
       upperAngle: 62,
@@ -337,7 +438,9 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   rigType: 'r15',
   bodyType: 'woman',
   skinTone: '#935d3b',
-  hairStyle: 'bacon',
+  femaleFace: 'sweet',
+  hairStyle: 'longWaves',
+  hairColor: '#241814',
   showOutline: true,
   motionMode: 'idle',
   idleBehavior: 'auto',
@@ -351,8 +454,19 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   propMode: 'shirtSync',
   shirtPreset: 'cutoutHoodie',
   shirtBgColor: '#18181b',
+  outerwearPreset: 'none',
+  outerwearBgColor: '#e9d5ff',
   bottomPreset: 'dolphinShorts',
   bottomBgColor: '#18181b',
+  legwear: 'thighHighStriped',
+  legwearColor: '#18181b',
+  footwear: 'platformBoots',
+  footwearColor: '#18181b',
+  chokerStyle: 'none',
+  headAccessory: 'none',
+  armWarmers: false,
+  thighGarters: false,
+  accessoryColor: '#f472b6',
   shirtGraphicText: 'I ❤️',
   customShirtUrl: null,
   customShirtName: null,
@@ -362,7 +476,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
 
   showChest: true,
   chestPreset: 'maxRealism',
-  shape: 'teardrop',
+  shape: 'plump',
   scale: 1.04,
   sag: 0.28,
   finish: 'fabric',
@@ -370,7 +484,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   addStripes: true,
   addStem: true,
 
-  offsetX: 0.49,
+  offsetX: 0.47,
   offsetY: 0.2,
   offsetZ: -0.6,
 
@@ -381,6 +495,16 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   jiggle: 1.3,
   showGizmos: false,
 
+  showAss: true,
+  assShape: 'peach',
+  assClothMode: 'matchBottoms',
+  assScale: 1.06,
+  assSag: 0.22,
+  assOffsetX: 0.39,
+  assOffsetY: 0.0,
+  assOffsetZ: 0.0,
+  assJiggle: 1.3,
+
   showCucumber: true,
   cucumberScale: 1.0,
   cucumberLength: 1.0,
@@ -390,7 +514,39 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   cucumberColorMode: 'skin',
   cucumberIdleMode: 'twitch',
   cucumberIdleSpeed: 1.0,
+  cucumberBulgeMode: 'auto',
 };
+
+export function doesBottomCoverThighs(
+  config: Pick<StudioConfig, 'bottomPreset' | 'robloxAvatar'>
+): boolean {
+  if (config.bottomPreset === 'roblox') {
+    if (!config.robloxAvatar) return false;
+    return config.robloxAvatar.assets.some(
+      (a) => a.category === 'pants' || a.category === 'layeredBottom'
+    );
+  }
+  return (
+    config.bottomPreset === 'tennisSkirt' ||
+    config.bottomPreset === 'pleatedSkirt' ||
+    config.bottomPreset === 'tulleSkirt' ||
+    config.bottomPreset === 'dolphinShorts' ||
+    config.bottomPreset === 'momJeans' ||
+    config.bottomPreset === 'wideLegPants' ||
+    config.bottomPreset === 'pants' ||
+    config.bottomPreset === 'sweats' ||
+    config.bottomPreset === 'shorts'
+  );
+}
+
+export function isCucumberBulgeActive(
+  config: Pick<StudioConfig, 'showCucumber' | 'cucumberBulgeMode' | 'bottomPreset' | 'robloxAvatar'>
+): boolean {
+  if (!config.showCucumber) return false;
+  if (config.cucumberBulgeMode === 'bulge') return true;
+  if (config.cucumberBulgeMode === 'exposed') return false;
+  return doesBottomCoverThighs(config);
+}
 
 export const SKIN_TONES = [
   { id: 'mocha', label: 'Warm Brown', hex: '#935d3b' },
@@ -400,35 +556,330 @@ export const SKIN_TONES = [
   { id: 'classic', label: 'Classic Yellow', hex: '#facc15' },
 ] as const;
 
+export const FEMALE_FACE_OPTIONS: Array<{ id: FemaleFaceStyle; label: string }> = [
+  { id: 'sweet', label: 'Classic Woman' },
+  { id: 'kawaii', label: 'Kawaii Sparkle' },
+  { id: 'baddie', label: 'Baddie Makeup' },
+  { id: 'catSmile', label: 'Cozy :3 Blush' },
+  { id: 'aquaPop', label: 'Aqua Anime' },
+  { id: 'happyBlush', label: 'Happy > < Blush' },
+  { id: 'wink', label: 'Classic Wink' },
+  { id: 'sleek', label: 'Sleek 2D Smirk' },
+  { id: 'classicSmile', label: 'Roblox Smile :)' },
+];
+
+export const HAIR_STYLE_OPTIONS: Array<{ id: HairStyle; label: string }> = [
+  { id: 'longWaves', label: 'Long Layered Waves' },
+  { id: 'wolfCut', label: 'Fluffy Wolf Cut' },
+  { id: 'twinTails', label: 'Twin Tails & Bangs' },
+  { id: 'messyBun', label: 'High Messy Bun' },
+  { id: 'bob', label: 'Sleek Chin Bob' },
+  { id: 'bacon', label: 'Textured Spiky Locks' },
+  { id: 'none', label: 'None (Bald)' },
+];
+
+export const HAIR_COLOR_SWATCHES = [
+  { id: 'espresso', label: 'Espresso', hex: '#241814' },
+  { id: 'jetBlack', label: 'Jet Black', hex: '#141418' },
+  { id: 'chestnut', label: 'Chestnut', hex: '#7c4322' },
+  { id: 'honeyBlonde', label: 'Honey Blonde', hex: '#e4b464' },
+  { id: 'rosePink', label: 'Pastel Rose', hex: '#f48fb1' },
+  { id: 'lavender', label: 'Lavender', hex: '#c084fc' },
+  { id: 'silver', label: 'Silver Ash', hex: '#cbd5e1' },
+  { id: 'crimson', label: 'Crimson', hex: '#991b1b' },
+] as const;
+
+export const ASS_SHAPE_OPTIONS: Array<{ id: AssShape; label: string }> = [
+  { id: 'peach', label: 'Peach Natural' },
+  { id: 'round', label: 'Round Plump' },
+  { id: 'heart', label: 'Heart Shelf' },
+  { id: 'wide', label: 'Wide Hip' },
+  { id: 'perky', label: 'Tight Perky' },
+];
+
 export const SHIRT_PRESETS: Array<{
   id: Exclude<ShirtPresetId, 'custom' | 'roblox'>;
   label: string;
   defaultBg: string;
-  category: 'female' | 'male' | 'unisex';
+  category: 'staples' | 'lingerie' | 'female' | 'male' | 'unisex';
 }> = [
-  { id: 'cutoutHoodie', label: 'Cutout Shrug Hoodie (Img 1)', defaultBg: '#18181b', category: 'female' },
-  { id: 'stripedCropHoodie', label: 'Striped Sleeve Crop (Img 2)', defaultBg: '#18181b', category: 'female' },
-  { id: 'cropTop', label: 'Female Crop Top', defaultBg: '#f472b6', category: 'female' },
-  { id: 'dress', label: 'Female Evening Dress', defaultBg: '#8b5cf6', category: 'female' },
-  { id: 'heart', label: 'Female Split Tee', defaultBg: '#f8fafc', category: 'female' },
-  { id: 'tankTop', label: 'Male Athletic Tank', defaultBg: '#3b82f6', category: 'male' },
-  { id: 'hoodie', label: 'Male Street Hoodie', defaultBg: '#334155', category: 'male' },
-  { id: 'jacket', label: 'Male Leather Jacket', defaultBg: '#1d4ed8', category: 'male' },
-  { id: 'flannel', label: 'Unisex Crimson Flannel', defaultBg: '#b91c1c', category: 'unisex' },
-  { id: 'stripes', label: 'Unisex Varsity Knit', defaultBg: '#0f766e', category: 'unisex' },
+  { id: 'oversizedHoodie', label: 'Oversized Plush Hoodie', defaultBg: '#fbcfe8', category: 'staples' },
+  { id: 'graphicTee', label: 'Oversized Graphic / Band Tee', defaultBg: '#18181b', category: 'staples' },
+  { id: 'knitCardigan', label: 'Oversized Knit Cardigan', defaultBg: '#e9d5ff', category: 'staples' },
+  { id: 'oversizedSweater', label: 'Oversized Knit Sweater', defaultBg: '#94a3b8', category: 'staples' },
+  { id: 'camisole', label: 'Fitted Lace-Trim Camisole', defaultBg: '#f472b6', category: 'staples' },
+  { id: 'meshTop', label: 'Goth Sheer Mesh Top', defaultBg: '#09090b', category: 'staples' },
+  { id: 'laceBralette', label: 'Scalloped Lace Bralette', defaultBg: '#18181b', category: 'lingerie' },
+  { id: 'satinCorset', label: 'Boned Satin & Lace Corset', defaultBg: '#881337', category: 'lingerie' },
+  { id: 'sheerBabydoll', label: 'Sheer Lace Babydoll Chemise', defaultBg: '#f9a8d4', category: 'lingerie' },
+  { id: 'strappyHarness', label: 'Strappy Mesh Harness Top', defaultBg: '#0f172a', category: 'lingerie' },
+  { id: 'cutoutHoodie', label: 'Cutout Shrug Hoodie', defaultBg: '#18181b', category: 'female' },
+  { id: 'stripedCropHoodie', label: 'Striped Sleeve Crop Hoodie', defaultBg: '#18181b', category: 'female' },
+  { id: 'cropTop', label: 'Fitted Crop Top', defaultBg: '#f472b6', category: 'female' },
+  { id: 'dress', label: 'Evening Dress', defaultBg: '#8b5cf6', category: 'female' },
+  { id: 'heart', label: 'Split Graphic Tee', defaultBg: '#f8fafc', category: 'female' },
+  { id: 'tankTop', label: 'Athletic Tank', defaultBg: '#3b82f6', category: 'male' },
+  { id: 'hoodie', label: 'Street Hoodie', defaultBg: '#334155', category: 'male' },
+  { id: 'jacket', label: 'Leather Jacket', defaultBg: '#1d4ed8', category: 'male' },
+  { id: 'flannel', label: 'Crimson Flannel Plaid', defaultBg: '#b91c1c', category: 'unisex' },
+  { id: 'stripes', label: 'Varsity Knit Stripes', defaultBg: '#0f766e', category: 'unisex' },
+];
+
+export const OUTERWEAR_PRESETS: Array<{
+  id: OuterwearPresetId;
+  label: string;
+  defaultBg: string;
+}> = [
+  { id: 'none', label: 'None (Base Top Only)', defaultBg: '#e9d5ff' },
+  { id: 'knitCardigan', label: 'Open Knit Cardigan', defaultBg: '#e9d5ff' },
+  { id: 'jacket', label: 'Open Leather Jacket', defaultBg: '#18181b' },
+  { id: 'flannel', label: 'Open Crimson Flannel', defaultBg: '#b91c1c' },
+  { id: 'oversizedHoodie', label: 'Oversized Plush Hoodie', defaultBg: '#fbcfe8' },
+  { id: 'cutoutHoodie', label: 'Cutout Shrug Hoodie', defaultBg: '#18181b' },
+  { id: 'oversizedSweater', label: 'Oversized Knit Sweater', defaultBg: '#94a3b8' },
+  { id: 'sheerBabydoll', label: 'Sheer Lace Babydoll', defaultBg: '#fbcfe8' },
 ];
 
 export const BOTTOM_PRESETS: Array<{
   id: Exclude<BottomPresetId, 'roblox'>;
   label: string;
   defaultBg: string;
-  category: 'female' | 'male' | 'unisex';
+  category: 'skirts' | 'pants' | 'lingerie';
 }> = [
-  { id: 'dolphinShorts', label: 'Dolphin Shorts & Athletic Socks (Img 1)', defaultBg: '#18181b', category: 'female' },
-  { id: 'pleatedSkirt', label: 'Pleated Skirt & Striped Socks (Img 2)', defaultBg: '#18181b', category: 'female' },
-  { id: 'pants', label: 'Classic Denim Jeans', defaultBg: '#334155', category: 'unisex' },
-  { id: 'sweats', label: 'Jogger Sweatpants', defaultBg: '#1e293b', category: 'male' },
-  { id: 'shorts', label: 'Athletic Shorts', defaultBg: '#2563eb', category: 'unisex' },
+  { id: 'tennisSkirt', label: 'High-Waisted Tennis Skirt', defaultBg: '#f8fafc', category: 'skirts' },
+  { id: 'pleatedSkirt', label: 'Pleated Mini Skirt', defaultBg: '#18181b', category: 'skirts' },
+  { id: 'tulleSkirt', label: 'Layered Kawaii Tulle Skirt', defaultBg: '#e9d5ff', category: 'skirts' },
+  { id: 'dolphinShorts', label: 'Dolphin Shorts', defaultBg: '#18181b', category: 'pants' },
+  { id: 'momJeans', label: 'High-Waisted Mom Jeans', defaultBg: '#60a5fa', category: 'pants' },
+  { id: 'wideLegPants', label: 'Wide-Leg Relaxed Pants', defaultBg: '#334155', category: 'pants' },
+  { id: 'pants', label: 'Classic Denim Jeans', defaultBg: '#334155', category: 'pants' },
+  { id: 'sweats', label: 'Jogger Sweatpants', defaultBg: '#1e293b', category: 'pants' },
+  { id: 'shorts', label: 'Athletic Shorts', defaultBg: '#2563eb', category: 'pants' },
+  { id: 'lacePanties', label: 'Scalloped Lace Briefs', defaultBg: '#18181b', category: 'lingerie' },
+  { id: 'garterBriefs', label: 'Satin & Garter Lingerie Briefs', defaultBg: '#881337', category: 'lingerie' },
+];
+
+export const LEGWEAR_OPTIONS: Array<{ id: LegwearId; label: string; defaultColor: string }> = [
+  { id: 'none', label: 'Bare Legs', defaultColor: '#ffffff' },
+  { id: 'thighHighSolid', label: 'Thigh-High Socks (Solid)', defaultColor: '#ffffff' },
+  { id: 'thighHighStriped', label: 'Thigh-High Socks (Striped)', defaultColor: '#18181b' },
+  { id: 'fishnets', label: 'Fishnet Tights', defaultColor: '#18181b' },
+  { id: 'sheerStockings', label: 'Sheer Stockings', defaultColor: '#18181b' },
+  { id: 'legWarmers', label: 'Knit Leg Warmers', defaultColor: '#f8fafc' },
+];
+
+export const FOOTWEAR_OPTIONS: Array<{ id: FootwearId; label: string; defaultColor: string }> = [
+  { id: 'none', label: 'Bare / Socks Only', defaultColor: '#18181b' },
+  { id: 'platformBoots', label: 'Chunky Platform Boots', defaultColor: '#18181b' },
+  { id: 'maryJanes', label: 'Mary Janes', defaultColor: '#18181b' },
+  { id: 'canvasSneakers', label: 'Canvas Sneakers', defaultColor: '#18181b' },
+];
+
+export const AESTHETIC_OUTFITS: Array<{
+  id: AestheticPresetId;
+  label: string;
+  summary: string;
+  patch: Partial<StudioConfig>;
+}> = [
+  {
+    id: 'pastelSoft',
+    label: 'Pastel / Soft',
+    summary: 'Open pastel cardigan over white camisole, tennis skirt, thigh-highs & bows',
+    patch: {
+      shirtPreset: 'camisole',
+      shirtBgColor: '#ffffff',
+      outerwearPreset: 'knitCardigan',
+      outerwearBgColor: '#fbcfe8',
+      bottomPreset: 'tennisSkirt',
+      bottomBgColor: '#f8fafc',
+      legwear: 'thighHighSolid',
+      legwearColor: '#ffffff',
+      footwear: 'maryJanes',
+      footwearColor: '#18181b',
+      chokerStyle: 'ribbon',
+      headAccessory: 'hairBows',
+      armWarmers: true,
+      thighGarters: false,
+      accessoryColor: '#f9a8d4',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'gothAlt',
+    label: 'Goth / Alt',
+    summary: 'Open leather jacket over band tee, pleated mini skirt, fishnets & platforms',
+    patch: {
+      shirtPreset: 'graphicTee',
+      shirtBgColor: '#09090b',
+      outerwearPreset: 'jacket',
+      outerwearBgColor: '#18181b',
+      bottomPreset: 'pleatedSkirt',
+      bottomBgColor: '#09090b',
+      legwear: 'fishnets',
+      legwearColor: '#18181b',
+      footwear: 'platformBoots',
+      footwearColor: '#09090b',
+      chokerStyle: 'leatherSpiked',
+      headAccessory: 'hairClips',
+      armWarmers: true,
+      thighGarters: true,
+      accessoryColor: '#18181b',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'androCasual',
+    label: 'Andro-Casual',
+    summary: 'Oversized knit sweater layered over tee, wide-leg pants, chain & sneakers',
+    patch: {
+      shirtPreset: 'oversizedSweater',
+      shirtBgColor: '#64748b',
+      outerwearPreset: 'none',
+      bottomPreset: 'wideLegPants',
+      bottomBgColor: '#1e293b',
+      legwear: 'none',
+      legwearColor: '#ffffff',
+      footwear: 'canvasSneakers',
+      footwearColor: '#18181b',
+      chokerStyle: 'silverChain',
+      headAccessory: 'none',
+      armWarmers: false,
+      thighGarters: false,
+      accessoryColor: '#cbd5e1',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'kawaiiAnime',
+    label: 'Kawaii / Anime',
+    summary: 'Fitted camisole, layered lavender tulle skirt, cat ears, striped socks & Mary Janes',
+    patch: {
+      shirtPreset: 'camisole',
+      shirtBgColor: '#f472b6',
+      outerwearPreset: 'none',
+      bottomPreset: 'tulleSkirt',
+      bottomBgColor: '#e9d5ff',
+      legwear: 'thighHighStriped',
+      legwearColor: '#f472b6',
+      footwear: 'maryJanes',
+      footwearColor: '#18181b',
+      chokerStyle: 'ribbon',
+      headAccessory: 'catEars',
+      armWarmers: true,
+      thighGarters: false,
+      accessoryColor: '#f472b6',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'laceLingerie',
+    label: 'Lace Lingerie',
+    summary: 'Scalloped lace bralette, lace briefs, sheer stockings & thigh garters',
+    patch: {
+      shirtPreset: 'laceBralette',
+      shirtBgColor: '#18181b',
+      outerwearPreset: 'none',
+      bottomPreset: 'lacePanties',
+      bottomBgColor: '#18181b',
+      legwear: 'sheerStockings',
+      legwearColor: '#18181b',
+      footwear: 'none',
+      footwearColor: '#18181b',
+      chokerStyle: 'ribbon',
+      headAccessory: 'hairBows',
+      armWarmers: false,
+      thighGarters: true,
+      accessoryColor: '#18181b',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'satinCorsetSet',
+    label: 'Satin Corset',
+    summary: 'Boned crimson corset, garter briefs, fishnets & platform boots',
+    patch: {
+      shirtPreset: 'satinCorset',
+      shirtBgColor: '#881337',
+      outerwearPreset: 'none',
+      bottomPreset: 'garterBriefs',
+      bottomBgColor: '#881337',
+      legwear: 'fishnets',
+      legwearColor: '#18181b',
+      footwear: 'platformBoots',
+      footwearColor: '#18181b',
+      chokerStyle: 'leatherSpiked',
+      headAccessory: 'none',
+      armWarmers: false,
+      thighGarters: true,
+      accessoryColor: '#9f1239',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'sheerBabydollSet',
+    label: 'Sheer Babydoll',
+    summary: 'Sheer babydoll chemise layered over lace bralette, briefs, white thigh-highs & bows',
+    patch: {
+      shirtPreset: 'laceBralette',
+      shirtBgColor: '#f472b6',
+      outerwearPreset: 'sheerBabydoll',
+      outerwearBgColor: '#fbcfe8',
+      bottomPreset: 'lacePanties',
+      bottomBgColor: '#fbcfe8',
+      legwear: 'thighHighSolid',
+      legwearColor: '#ffffff',
+      footwear: 'none',
+      footwearColor: '#18181b',
+      chokerStyle: 'ribbon',
+      headAccessory: 'hairBows',
+      armWarmers: false,
+      thighGarters: false,
+      accessoryColor: '#f472b6',
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'dolphinSet',
+    label: 'Dolphin Set',
+    summary: 'Cutout shrug hoodie, dolphin shorts, striped thigh-highs & platform boots',
+    patch: {
+      shirtPreset: 'cutoutHoodie',
+      shirtBgColor: '#18181b',
+      outerwearPreset: 'none',
+      bottomPreset: 'dolphinShorts',
+      bottomBgColor: '#18181b',
+      legwear: 'thighHighStriped',
+      legwearColor: '#18181b',
+      footwear: 'platformBoots',
+      footwearColor: '#18181b',
+      chokerStyle: 'none',
+      headAccessory: 'none',
+      armWarmers: false,
+      thighGarters: false,
+      cropToChest: true,
+    },
+  },
+  {
+    id: 'skaterSet',
+    label: 'Skater Set',
+    summary: 'Striped sleeve crop hoodie, pleated skater skirt, striped socks & sneakers',
+    patch: {
+      shirtPreset: 'stripedCropHoodie',
+      shirtBgColor: '#18181b',
+      outerwearPreset: 'none',
+      bottomPreset: 'pleatedSkirt',
+      bottomBgColor: '#18181b',
+      legwear: 'thighHighStriped',
+      legwearColor: '#18181b',
+      footwear: 'canvasSneakers',
+      footwearColor: '#18181b',
+      chokerStyle: 'none',
+      headAccessory: 'none',
+      armWarmers: false,
+      thighGarters: false,
+      cropToChest: true,
+    },
+  },
 ];
 
 export const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [

@@ -1,5 +1,13 @@
 import * as THREE from 'three';
-import { BottomPresetId, MelonTint, StudioConfig } from '../types/studio';
+import {
+  BottomPresetId,
+  FemaleFaceStyle,
+  LegwearId,
+  MelonTint,
+  OuterwearPresetId,
+  ShirtPresetId,
+  StudioConfig,
+} from '../types/studio';
 import {
   analyzeImageCanvas,
   getRobloxUrlProxySrc,
@@ -24,6 +32,7 @@ export const ROBLOX_SHIRT_UV = {
 export interface AvatarTextureBundle {
   atlasCanvas: HTMLCanvasElement;
   torsoFrontCanvas: HTMLCanvasElement;
+  // Base Top RGBA textures (transparent wherever skin shows beneath)
   torsoFrontTex: THREE.CanvasTexture;
   torsoBackTex: THREE.CanvasTexture;
   torsoSideLeftTex: THREE.CanvasTexture;
@@ -33,16 +42,52 @@ export interface AvatarTextureBundle {
   rightSleeveTex: THREE.CanvasTexture;
   sleeveTopTex: THREE.CanvasTexture;
   rightSleeveTopTex: THREE.CanvasTexture;
+  // Outerwear RGBA textures (transparent V-openings / cutouts when outerwearPreset !== 'none')
+  outerFrontTex: THREE.CanvasTexture | null;
+  outerBackTex: THREE.CanvasTexture | null;
+  outerSideLeftTex: THREE.CanvasTexture | null;
+  outerSideRightTex: THREE.CanvasTexture | null;
+  outerTopTex: THREE.CanvasTexture | null;
+  outerSleeveTex: THREE.CanvasTexture | null;
+  outerRightSleeveTex: THREE.CanvasTexture | null;
+  outerSleeveTopTex: THREE.CanvasTexture | null;
+  outerRightSleeveTopTex: THREE.CanvasTexture | null;
+  // Bottoms & Legwear RGBA textures
   pantsTex: THREE.CanvasTexture;
   rightPantsTex: THREE.CanvasTexture;
+  legwearLeftTex: THREE.CanvasTexture;
+  legwearRightTex: THREE.CanvasTexture;
+  // Bare Skin underbody textures
+  skinTorsoFrontTex: THREE.CanvasTexture;
+  skinTorsoBackTex: THREE.CanvasTexture;
+  skinLeftArmTex: THREE.CanvasTexture;
+  skinRightArmTex: THREE.CanvasTexture;
+  skinLeftLegTex: THREE.CanvasTexture;
+  skinRightLegTex: THREE.CanvasTexture;
+  // R15 UV textures (Bare skin + separate layered RGBA shells)
   r15TorsoTex: THREE.CanvasTexture;
   r15LeftArmTex: THREE.CanvasTexture;
   r15RightArmTex: THREE.CanvasTexture;
   r15LeftLegTex: THREE.CanvasTexture;
   r15RightLegTex: THREE.CanvasTexture;
+  r15TopTorsoTex: THREE.CanvasTexture;
+  r15TopLeftArmTex: THREE.CanvasTexture;
+  r15TopRightArmTex: THREE.CanvasTexture;
+  r15OuterTorsoTex: THREE.CanvasTexture | null;
+  r15OuterLeftArmTex: THREE.CanvasTexture | null;
+  r15OuterRightArmTex: THREE.CanvasTexture | null;
+  r15BottomsPelvisTex: THREE.CanvasTexture;
+  r15BottomsLeftLegTex: THREE.CanvasTexture;
+  r15BottomsRightLegTex: THREE.CanvasTexture;
+  r15LegwearLeftLegTex: THREE.CanvasTexture;
+  r15LegwearRightLegTex: THREE.CanvasTexture;
+  // Head & Props
   faceTex: THREE.CanvasTexture;
   melonRindTex: THREE.CanvasTexture;
   cucumberTex: THREE.CanvasTexture;
+  cucumberSkinTex: THREE.CanvasTexture;
+  cucumberBumpTex: THREE.CanvasTexture;
+  bulgeFabricTex: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -66,14 +111,28 @@ function drawNeckCollar(
   w: number,
   h: number,
   skinTone: string,
-  ribColor: string
+  ribColor: string,
+  transparentSkin = false,
+  radiusMul = 0.19
 ) {
   ctx.save();
+  if (transparentSkin) {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.5, y, w * radiusMul, 0, Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = '#000000';
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    ctx.beginPath();
+    ctx.arc(x + w * 0.5, y, w * radiusMul, 0, Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = skinTone;
+    ctx.fill();
+  }
   ctx.beginPath();
-  ctx.arc(x + w * 0.5, y, w * 0.19, 0, Math.PI);
-  ctx.closePath();
-  ctx.fillStyle = skinTone;
-  ctx.fill();
+  ctx.arc(x + w * 0.5, y, w * radiusMul, 0, Math.PI);
   ctx.lineWidth = Math.max(2, w * 0.028);
   ctx.strokeStyle = ribColor;
   ctx.stroke();
@@ -131,16 +190,158 @@ function isDarkColor(hex: string): boolean {
   return 0.299 * r + 0.587 * g + 0.114 * b < 135;
 }
 
+function drawSatinBow(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  color: string
+) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = Math.max(1.2, size * 0.08);
+  // Left & right ribbon loops
+  ctx.beginPath();
+  ctx.ellipse(cx - size * 0.55, cy, size * 0.55, size * 0.34, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(cx + size * 0.55, cy, size * 0.55, size * 0.34, 0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Tails
+  ctx.lineWidth = Math.max(2, size * 0.22);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx - size * 0.12, cy + size * 0.12);
+  ctx.lineTo(cx - size * 0.45, cy + size * 0.92);
+  ctx.moveTo(cx + size * 0.12, cy + size * 0.12);
+  ctx.lineTo(cx + size * 0.45, cy + size * 0.92);
+  ctx.stroke();
+  // Center knot
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.22, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawScallopLaceEdge(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  y: number,
+  radius: number,
+  color: string,
+  downward = true
+) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  const step = Math.max(6, radius * 1.8);
+  for (let x = x0 + radius; x <= x1 - radius; x += step) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, downward ? 0 : Math.PI, downward ? Math.PI : Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawKnitCablePattern(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  darkBase: boolean
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  const hi = darkBase ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.34)';
+  const lo = darkBase ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.12)';
+  const colW = 24;
+  for (let cx = x + 12; cx < x + w; cx += colW) {
+    ctx.strokeStyle = lo;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - colW * 0.45, y);
+    ctx.lineTo(cx - colW * 0.45, y + h);
+    ctx.stroke();
+
+    ctx.strokeStyle = hi;
+    ctx.lineWidth = 2.5;
+    for (let cy = y + 8; cy < y + h; cy += 14) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, cy - 4);
+      ctx.lineTo(cx, cy + 3);
+      ctx.lineTo(cx + 6, cy - 4);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFishnetGrid(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  meshColor: string,
+  cellSize = 18,
+  lineWidth = 1.9
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.strokeStyle = meshColor;
+  ctx.lineWidth = lineWidth;
+  for (let d = -h; d < w + h; d += cellSize) {
+    ctx.beginPath();
+    ctx.moveTo(x + d, y);
+    ctx.lineTo(x + d + h, y + h);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x + d, y + h);
+    ctx.lineTo(x + d + h, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function isUvTemplateDimensions(w: number, h: number): boolean {
   const ratio = w / Math.max(1, h);
   return (w === 585 && h === 559) || Math.abs(ratio - 585 / 559) < 0.04;
 }
 
+export interface ShirtAtlasOptions {
+  transparentSkin?: boolean;
+  overridePreset?: ShirtPresetId;
+  overrideBgColor?: string;
+  openFrontCutout?: boolean;
+}
+
 export function buildShirtAtlasCanvas(
   config: StudioConfig,
   loadedImage: HTMLImageElement | null,
-  robloxImages: RobloxImageCache = {}
+  robloxImages: RobloxImageCache = {},
+  options: ShirtAtlasOptions = {}
 ): HTMLCanvasElement {
+  const transparentSkin = Boolean(options.transparentSkin);
+  const openFrontCutout = Boolean(options.openFrontCutout);
+  const activePreset = options.overridePreset ?? config.shirtPreset;
+  const activeBgColor = options.overrideBgColor ?? config.shirtBgColor;
+
   // 2x Roblox Classic Shirt UV Atlas (1170 x 1118) for sharp WebGL mipmaps
   const scale = 2;
   const W = ROBLOX_SHIRT_UV.width * scale;
@@ -160,6 +361,28 @@ export function buildShirtAtlasCanvas(
     ctx.fillStyle = color;
     ctx.fillRect(box.x * scale, box.y * scale, box.w * scale, box.h * scale);
   };
+  const fillSkinOrClearRect = (x: number, y: number, w: number, h: number, skin = torsoSkin) => {
+    if (transparentSkin) {
+      ctx.clearRect(x, y, w, h);
+    } else {
+      ctx.fillStyle = skin;
+      ctx.fillRect(x, y, w, h);
+    }
+  };
+  const fillSkinOrClearUv = (
+    box: { x: number; y: number; w: number; h: number },
+    skin = torsoSkin
+  ) => {
+    fillSkinOrClearRect(box.x * scale, box.y * scale, box.w * scale, box.h * scale, skin);
+  };
+  const punchTransparentRect = (x: number, y: number, w: number, h: number) => {
+    if (transparentSkin) {
+      ctx.clearRect(x, y, w, h);
+    } else {
+      ctx.fillStyle = torsoSkin;
+      ctx.fillRect(x, y, w, h);
+    }
+  };
   const fillShortSleeve = (
     box: { x: number; y: number; w: number; h: number },
     sleeveColor: string,
@@ -170,14 +393,20 @@ export function buildShirtAtlasCanvas(
     const w = box.w * scale;
     const h = box.h * scale;
     const cuffY = y + h * 0.37;
-    ctx.fillStyle = armSkin;
-    ctx.fillRect(x, y, w, h);
+    if (transparentSkin) {
+      ctx.clearRect(x, y, w, h);
+    } else {
+      ctx.fillStyle = armSkin;
+      ctx.fillRect(x, y, w, h);
+    }
     ctx.fillStyle = sleeveColor;
     ctx.fillRect(x, y, w, cuffY - y);
     ctx.fillStyle = isDarkColor(sleeveColor) ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.12)';
     ctx.fillRect(x, cuffY - 4, w, 4);
-    ctx.fillStyle = 'rgba(0,0,0,0.08)';
-    ctx.fillRect(x, cuffY, w, 3);
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      ctx.fillRect(x, cuffY, w, 3);
+    }
   };
   const fillLongSleeve = (
     box: { x: number; y: number; w: number; h: number },
@@ -191,25 +420,25 @@ export function buildShirtAtlasCanvas(
     ctx.fillStyle = sleeveColor;
     ctx.fillRect(x, y, w, h);
     if (doubleStripes) {
-      // Bold double white athletic stripes on each sleeve (Image 2)
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x, y + h * 0.38, w, 14);
       ctx.fillRect(x, y + h * 0.49, w, 14);
     }
-    // Wrist cuff
     ctx.fillStyle = isDarkColor(sleeveColor) ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.14)';
     ctx.fillRect(x, y + h - 14, w, 14);
   };
 
-  if (config.shirtPreset === 'roblox' && config.robloxAvatar) {
-    fillUvBox(uv.torsoFront, torsoSkin);
-    fillUvBox(uv.torsoBack, torsoSkin);
-    fillUvBox(uv.torsoLeft, torsoSkin);
-    fillUvBox(uv.torsoRight, torsoSkin);
-    fillUvBox(uv.torsoTop, torsoSkin);
-    fillUvBox(uv.torsoBottom, torsoSkin);
-    fillUvBox(uv.rightArmFront, rightArmSkin);
-    fillUvBox(uv.leftArmFront, leftArmSkin);
+  if (activePreset === 'roblox' && config.robloxAvatar) {
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, torsoSkin);
+      fillUvBox(uv.torsoBack, torsoSkin);
+      fillUvBox(uv.torsoLeft, torsoSkin);
+      fillUvBox(uv.torsoRight, torsoSkin);
+      fillUvBox(uv.torsoTop, torsoSkin);
+      fillUvBox(uv.torsoBottom, torsoSkin);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
 
     const topAsset =
       config.robloxAvatar.assets.find((a) => a.category === 'shirt') ||
@@ -223,7 +452,6 @@ export function buildShirtAtlasCanvas(
       } else {
         const analyzed = analyzeImageCanvas(shirtImg);
         const b = analyzed.bounds;
-        // Roblox 420x420 clothing mannequin torso sits at x: 0.30..0.66, y: 0.28..0.58
         const torsoFabric = sampleRegionColor(
           analyzed.canvas,
           b.x + b.w * 0.34,
@@ -272,7 +500,7 @@ export function buildShirtAtlasCanvas(
         fillUvBox(uv.torsoBottom, torsoFabric);
 
         if (leftSleeveBare) {
-          fillUvBox(uv.leftArmFront, leftArmSkin);
+          fillSkinOrClearUv(uv.leftArmFront, leftArmSkin);
         } else {
           fillLongSleeve(uv.leftArmFront, leftSleeveSample, false);
           ctx.drawImage(
@@ -289,7 +517,7 @@ export function buildShirtAtlasCanvas(
         }
 
         if (rightSleeveBare) {
-          fillUvBox(uv.rightArmFront, rightArmSkin);
+          fillSkinOrClearUv(uv.rightArmFront, rightArmSkin);
         } else {
           fillLongSleeve(uv.rightArmFront, rightSleeveSample, false);
           ctx.drawImage(
@@ -305,7 +533,6 @@ export function buildShirtAtlasCanvas(
           );
         }
 
-        // Project clean torso front region without dummy neck, arms, or legs
         const fx = uv.torsoFront.x * scale;
         const fy = uv.torsoFront.y * scale;
         const fw = uv.torsoFront.w * scale;
@@ -329,7 +556,8 @@ export function buildShirtAtlasCanvas(
           fw,
           fh,
           torsoSkin,
-          isDarkColor(torsoFabric) ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)'
+          isDarkColor(torsoFabric) ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)',
+          transparentSkin
         );
       }
     }
@@ -346,28 +574,28 @@ export function buildShirtAtlasCanvas(
     return canvas;
   }
 
-  if (config.shirtPreset === 'custom' && loadedImage) {
+  if (activePreset === 'custom' && loadedImage) {
     const useTemplate =
       config.shirtUploadMode === 'uvTemplate' ||
       (config.shirtUploadMode === 'auto' &&
         isUvTemplateDimensions(loadedImage.naturalWidth, loadedImage.naturalHeight));
 
     if (useTemplate) {
-      // Paint skin base behind transparent margins first so avatar torso never shows holes
-      fillUvBox(uv.torsoFront, config.skinTone);
-      fillUvBox(uv.torsoBack, config.skinTone);
-      fillUvBox(uv.torsoLeft, config.skinTone);
-      fillUvBox(uv.torsoRight, config.skinTone);
-      fillUvBox(uv.torsoTop, config.skinTone);
-      fillUvBox(uv.torsoBottom, config.skinTone);
-      fillUvBox(uv.rightArmFront, config.skinTone);
-      fillUvBox(uv.leftArmFront, config.skinTone);
+      if (!transparentSkin) {
+        fillUvBox(uv.torsoFront, config.skinTone);
+        fillUvBox(uv.torsoBack, config.skinTone);
+        fillUvBox(uv.torsoLeft, config.skinTone);
+        fillUvBox(uv.torsoRight, config.skinTone);
+        fillUvBox(uv.torsoTop, config.skinTone);
+        fillUvBox(uv.torsoBottom, config.skinTone);
+        fillUvBox(uv.rightArmFront, config.skinTone);
+        fillUvBox(uv.leftArmFront, config.skinTone);
+      }
       ctx.drawImage(loadedImage, 0, 0, W, H);
       return canvas;
     }
 
-    // Standard chest graphic / image mapped over a clean shirt base
-    const base = config.shirtBgColor || '#f8fafc';
+    const base = activeBgColor || '#f8fafc';
     const ribColor = isDarkColor(base) ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.18)';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
@@ -375,14 +603,13 @@ export function buildShirtAtlasCanvas(
     fillUvBox(uv.torsoRight, base);
     fillUvBox(uv.torsoTop, base);
     fillUvBox(uv.torsoBottom, base);
-    fillShortSleeve(uv.rightArmFront, base);
-    fillShortSleeve(uv.leftArmFront, base);
+    fillShortSleeve(uv.rightArmFront, base, rightArmSkin);
+    fillShortSleeve(uv.leftArmFront, base, leftArmSkin);
 
     const fx = uv.torsoFront.x * scale;
     const fy = uv.torsoFront.y * scale;
     const fw = uv.torsoFront.w * scale;
     const fh = uv.torsoFront.h * scale;
-    // Cover/contain fit inside torso front
     const imgAspect = loadedImage.naturalWidth / Math.max(1, loadedImage.naturalHeight);
     let drawW = fw;
     let drawH = fw / imgAspect;
@@ -392,7 +619,7 @@ export function buildShirtAtlasCanvas(
     }
     ctx.drawImage(loadedImage, fx + (fw - drawW) * 0.5, fy + (fh - drawH) * 0.5, drawW, drawH);
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, ribColor);
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, ribColor, transparentSkin);
     return canvas;
   }
 
@@ -404,89 +631,756 @@ export function buildShirtAtlasCanvas(
   const bx = uv.torsoBack.x * scale;
   const by = uv.torsoBack.y * scale;
 
-  if (config.shirtPreset === 'cutoutHoodie') {
-    const base = config.shirtBgColor || '#18181b';
+  if (activePreset === 'oversizedHoodie') {
+    const base = activeBgColor || '#fbcfe8';
+    const dark = isDarkColor(base);
+    const ribShade = dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)';
+    const pocketShade = dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.08)';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
     fillUvBox(uv.torsoLeft, base);
     fillUvBox(uv.torsoRight, base);
     fillUvBox(uv.torsoTop, base);
-    fillUvBox(uv.torsoBottom, config.skinTone);
+    fillUvBox(uv.torsoBottom, base);
+    fillLongSleeve(uv.rightArmFront, base, false);
+    fillLongSleeve(uv.leftArmFront, base, false);
+
+    ctx.fillStyle = pocketShade;
+    ctx.beginPath();
+    ctx.roundRect(fx + fw * 0.2, fy + fh * 0.58, fw * 0.6, fh * 0.3, 14);
+    ctx.fill();
+    ctx.strokeStyle = ribShade;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = ribShade;
+    ctx.fillRect(fx, fy + fh * 0.89, fw, fh * 0.11);
+    ctx.fillRect(bx, by + fh * 0.89, fw, fh * 0.11);
+
+    ctx.strokeStyle = dark ? '#f8fafc' : '#ffffff';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(fx + fw * 0.43, fy + fh * 0.16);
+    ctx.quadraticCurveTo(fx + fw * 0.41, fy + fh * 0.32, fx + fw * 0.42, fy + fh * 0.46);
+    ctx.moveTo(fx + fw * 0.57, fy + fh * 0.16);
+    ctx.quadraticCurveTo(fx + fw * 0.59, fy + fh * 0.32, fx + fw * 0.58, fy + fh * 0.46);
+    ctx.stroke();
+
+    drawWovenNoise(ctx, W, H, 0.035);
+    drawNeckCollar(
+      ctx,
+      fx,
+      fy,
+      fw,
+      fh,
+      config.skinTone,
+      ribShade,
+      transparentSkin,
+      openFrontCutout ? 0.24 : 0.19
+    );
+    return canvas;
+  }
+
+  if (activePreset === 'graphicTee') {
+    const base = activeBgColor || '#18181b';
+    const dark = isDarkColor(base);
+    const ink = dark ? '#f8fafc' : '#0f172a';
+    const accent = dark ? '#f43f5e' : '#7c3aed';
+    fillUvBox(uv.torsoFront, base);
+    fillUvBox(uv.torsoBack, base);
+    fillUvBox(uv.torsoLeft, base);
+    fillUvBox(uv.torsoRight, base);
+    fillUvBox(uv.torsoTop, base);
+    fillUvBox(uv.torsoBottom, base);
+    fillShortSleeve(uv.rightArmFront, base, rightArmSkin);
+    fillShortSleeve(uv.leftArmFront, base, leftArmSkin);
+
+    const cx = fx + fw * 0.5;
+    const cy = fy + fh * 0.44;
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, fw * 0.25, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    for (let p = 0; p < 8; p++) {
+      const ang = (p * Math.PI) / 4 - Math.PI / 2;
+      const rad = p % 2 === 0 ? fw * 0.2 : fw * 0.07;
+      const px = cx + Math.cos(ang) * rad;
+      const py = cy + Math.sin(ang) * rad;
+      if (p === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = ink;
+    ctx.font = `800 ${Math.round(fw * 0.11)}px "Outfit", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      (config.shirtGraphicText || 'NIGHTWAVE').toUpperCase(),
+      cx,
+      fy + fh * 0.78,
+      fw * 0.84
+    );
+    ctx.restore();
+
+    drawWovenNoise(ctx, W, H, 0.035);
+    drawNeckCollar(
+      ctx,
+      fx,
+      fy,
+      fw,
+      fh,
+      config.skinTone,
+      dark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.18)',
+      transparentSkin
+    );
+    return canvas;
+  }
+
+  if (activePreset === 'knitCardigan') {
+    const outer = activeBgColor || '#e9d5ff';
+    const dark = isDarkColor(outer);
+    const innerTee = dark ? '#e2e8f0' : '#ffffff';
+    const innerEdge = dark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.14)';
+    fillUvBox(uv.torsoFront, outer);
+    fillUvBox(uv.torsoBack, outer);
+    fillUvBox(uv.torsoLeft, outer);
+    fillUvBox(uv.torsoRight, outer);
+    fillUvBox(uv.torsoTop, outer);
+    fillUvBox(uv.torsoBottom, outer);
+    fillLongSleeve(uv.rightArmFront, outer, false);
+    fillLongSleeve(uv.leftArmFront, outer, false);
+
+    drawKnitCablePattern(ctx, fx, fy, fw, fh, dark);
+    drawKnitCablePattern(ctx, bx, by, fw, fh, dark);
+    drawKnitCablePattern(
+      ctx,
+      uv.rightArmFront.x * scale,
+      uv.rightArmFront.y * scale,
+      uv.rightArmFront.w * scale,
+      uv.rightArmFront.h * scale,
+      dark
+    );
+    drawKnitCablePattern(
+      ctx,
+      uv.leftArmFront.x * scale,
+      uv.leftArmFront.y * scale,
+      uv.leftArmFront.w * scale,
+      uv.leftArmFront.h * scale,
+      dark
+    );
+
+    // Open V-front: punch true transparent opening when stacked as Outerwear over Base Top
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(fx + fw * 0.28, fy);
+    ctx.lineTo(fx + fw * 0.72, fy);
+    ctx.lineTo(fx + fw * 0.56, fy + fh * 0.65);
+    ctx.lineTo(fx + fw * 0.56, fy + fh);
+    ctx.lineTo(fx + fw * 0.44, fy + fh);
+    ctx.lineTo(fx + fw * 0.44, fy + fh * 0.65);
+    ctx.closePath();
+    if (openFrontCutout && transparentSkin) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = '#000000';
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      ctx.fillStyle = innerTee;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = innerEdge;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(fx + fw * 0.28, fy);
+    ctx.lineTo(fx + fw * 0.44, fy + fh * 0.65);
+    ctx.lineTo(fx + fw * 0.44, fy + fh);
+    ctx.moveTo(fx + fw * 0.72, fy);
+    ctx.lineTo(fx + fw * 0.56, fy + fh * 0.65);
+    ctx.lineTo(fx + fw * 0.56, fy + fh);
+    ctx.stroke();
+
+    ctx.fillStyle = '#78350f';
+    for (let b = 0; b < 3; b++) {
+      ctx.beginPath();
+      ctx.arc(fx + fw * 0.4, fy + fh * (0.67 + b * 0.13), 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, innerEdge, transparentSkin);
+    return canvas;
+  }
+
+  if (activePreset === 'oversizedSweater') {
+    const base = activeBgColor || '#94a3b8';
+    const dark = isDarkColor(base);
+    const rib = dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)';
+    fillUvBox(uv.torsoFront, base);
+    fillUvBox(uv.torsoBack, base);
+    fillUvBox(uv.torsoLeft, base);
+    fillUvBox(uv.torsoRight, base);
+    fillUvBox(uv.torsoTop, base);
+    fillUvBox(uv.torsoBottom, base);
+    fillLongSleeve(uv.rightArmFront, base, false);
+    fillLongSleeve(uv.leftArmFront, base, false);
+
+    drawKnitCablePattern(ctx, fx, fy, fw, fh, dark);
+    drawKnitCablePattern(ctx, bx, by, fw, fh, dark);
+    drawKnitCablePattern(
+      ctx,
+      uv.rightArmFront.x * scale,
+      uv.rightArmFront.y * scale,
+      uv.rightArmFront.w * scale,
+      uv.rightArmFront.h * scale,
+      dark
+    );
+    drawKnitCablePattern(
+      ctx,
+      uv.leftArmFront.x * scale,
+      uv.leftArmFront.y * scale,
+      uv.leftArmFront.w * scale,
+      uv.leftArmFront.h * scale,
+      dark
+    );
+
+    ctx.fillStyle = rib;
+    ctx.fillRect(fx, fy + fh * 0.88, fw, fh * 0.12);
+    ctx.fillRect(bx, by + fh * 0.88, fw, fh * 0.12);
+    drawNeckCollar(
+      ctx,
+      fx,
+      fy,
+      fw,
+      fh,
+      config.skinTone,
+      rib,
+      transparentSkin,
+      openFrontCutout ? 0.24 : 0.19
+    );
+    return canvas;
+  }
+
+  if (activePreset === 'camisole') {
+    const base = activeBgColor || '#f472b6';
+    const laceCol = isDarkColor(base) ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.85)';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    const camiBot = fy + fh * 0.76;
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy + fh * 0.25);
+    ctx.quadraticCurveTo(fx + fw * 0.25, fy + fh * 0.18, fx + fw * 0.5, fy + fh * 0.27);
+    ctx.quadraticCurveTo(fx + fw * 0.75, fy + fh * 0.18, fx + fw, fy + fh * 0.25);
+    ctx.lineTo(fx + fw, camiBot);
+    ctx.lineTo(fx, camiBot);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillRect(bx, by + fh * 0.24, fw, fh * 0.52);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.24,
+      uv.torsoLeft.w * scale,
+      fh * 0.52
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.24,
+      uv.torsoRight.w * scale,
+      fh * 0.52
+    );
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx + fw * 0.22, fy, 10, fh * 0.23);
+    ctx.fillRect(fx + fw * 0.74, fy, 10, fh * 0.23);
+    ctx.fillRect(bx + fw * 0.22, by, 10, fh * 0.27);
+    ctx.fillRect(bx + fw * 0.74, by, 10, fh * 0.27);
+
+    drawScallopLaceEdge(ctx, fx, fx + fw, fy + fh * 0.23, 5.5, laceCol, false);
+    drawScallopLaceEdge(ctx, fx, fx + fw, camiBot, 5.5, laceCol, true);
+    drawSatinBow(ctx, fx + fw * 0.5, fy + fh * 0.28, 12, '#ffffff');
+    drawWovenNoise(ctx, W, H, 0.025);
+    return canvas;
+  }
+
+  if (activePreset === 'meshTop') {
+    const base = activeBgColor || '#09090b';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    drawFishnetGrid(ctx, fx, fy, fw, fh * 0.68, base, 16, 2.2);
+    drawFishnetGrid(ctx, bx, by, fw, fh * 0.68, base, 16, 2.2);
+    drawFishnetGrid(
+      ctx,
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale,
+      uv.torsoLeft.w * scale,
+      fh * 0.68,
+      base,
+      16,
+      2.2
+    );
+    drawFishnetGrid(
+      ctx,
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale,
+      uv.torsoRight.w * scale,
+      fh * 0.68,
+      base,
+      16,
+      2.2
+    );
+    drawFishnetGrid(
+      ctx,
+      uv.rightArmFront.x * scale,
+      uv.rightArmFront.y * scale,
+      uv.rightArmFront.w * scale,
+      uv.rightArmFront.h * scale,
+      base,
+      16,
+      2.2
+    );
+    drawFishnetGrid(
+      ctx,
+      uv.leftArmFront.x * scale,
+      uv.leftArmFront.y * scale,
+      uv.leftArmFront.w * scale,
+      uv.leftArmFront.h * scale,
+      base,
+      16,
+      2.2
+    );
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx, fy + fh * 0.28, fw, fh * 0.28);
+    ctx.fillRect(bx, by + fh * 0.28, fw, fh * 0.28);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.28,
+      uv.torsoLeft.w * scale,
+      fh * 0.28
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.28,
+      uv.torsoRight.w * scale,
+      fh * 0.28
+    );
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, base, transparentSkin);
+    return canvas;
+  }
+
+  if (activePreset === 'laceBralette') {
+    const base = activeBgColor || '#18181b';
+    const laceHighlight = isDarkColor(base)
+      ? 'rgba(255,255,255,0.22)'
+      : 'rgba(255,255,255,0.55)';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx + fw * 0.23, fy, 9, fh * 0.24);
+    ctx.fillRect(fx + fw * 0.73, fy, 9, fh * 0.24);
+    ctx.fillRect(bx + fw * 0.23, by, 9, fh * 0.36);
+    ctx.fillRect(bx + fw * 0.73, by, 9, fh * 0.36);
+
+    const drawCup = (cx: number) => {
+      ctx.save();
+      ctx.fillStyle = base;
+      ctx.beginPath();
+      ctx.moveTo(cx - fw * 0.235, fy + fh * 0.56);
+      ctx.quadraticCurveTo(cx - fw * 0.14, fy + fh * 0.2, cx, fy + fh * 0.18);
+      ctx.quadraticCurveTo(cx + fw * 0.14, fy + fh * 0.2, cx + fw * 0.235, fy + fh * 0.56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.clip();
+      drawFishnetGrid(
+        ctx,
+        cx - fw * 0.25,
+        fy + fh * 0.16,
+        fw * 0.5,
+        fh * 0.44,
+        laceHighlight,
+        11,
+        1.4
+      );
+      ctx.restore();
+    };
+    drawCup(fx + fw * 0.255);
+    drawCup(fx + fw * 0.745);
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx, fy + fh * 0.55, fw, fh * 0.09);
+    ctx.fillRect(bx, by + fh * 0.38, fw, fh * 0.12);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.45,
+      uv.torsoLeft.w * scale,
+      fh * 0.14
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.45,
+      uv.torsoRight.w * scale,
+      fh * 0.14
+    );
+    drawScallopLaceEdge(ctx, fx, fx + fw, fy + fh * 0.64, 5.5, base, true);
+
+    drawSatinBow(
+      ctx,
+      fx + fw * 0.5,
+      fy + fh * 0.52,
+      12,
+      isDarkColor(base) ? '#f472b6' : '#ffffff'
+    );
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.beginPath();
+      ctx.ellipse(fx + fw * 0.5, fy + fh * 0.82, 3.5, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return canvas;
+  }
+
+  if (activePreset === 'satinCorset') {
+    const base = activeBgColor || '#881337';
+    const trim = isDarkColor(base) ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy + fh * 0.27);
+    ctx.quadraticCurveTo(fx + fw * 0.255, fy + fh * 0.16, fx + fw * 0.5, fy + fh * 0.3);
+    ctx.quadraticCurveTo(fx + fw * 0.745, fy + fh * 0.16, fx + fw, fy + fh * 0.27);
+    ctx.lineTo(fx + fw, fy + fh * 0.9);
+    ctx.quadraticCurveTo(fx + fw * 0.5, fy + fh * 0.98, fx, fy + fh * 0.9);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillRect(bx, by + fh * 0.26, fw, fh * 0.64);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.26,
+      uv.torsoLeft.w * scale,
+      fh * 0.64
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.26,
+      uv.torsoRight.w * scale,
+      fh * 0.64
+    );
+
+    const grad = ctx.createLinearGradient(fx, fy, fx + fw, fy);
+    grad.addColorStop(0, 'rgba(0,0,0,0.18)');
+    grad.addColorStop(0.26, 'rgba(255,255,255,0.16)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+    grad.addColorStop(0.74, 'rgba(255,255,255,0.16)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.18)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(fx, fy + fh * 0.26, fw, fh * 0.64);
+
+    ctx.strokeStyle = trim;
+    ctx.lineWidth = 2.4;
+    for (const bxFrac of [0.16, 0.35, 0.65, 0.84]) {
+      ctx.beginPath();
+      ctx.moveTo(fx + fw * bxFrac, fy + fh * 0.24);
+      ctx.lineTo(fx + fw * bxFrac, fy + fh * 0.89);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(fx + fw * 0.255, fy + fh * 0.4, fw * 0.21, 0.12 * Math.PI, 0.88 * Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(fx + fw * 0.745, fy + fh * 0.4, fw * 0.21, 0.12 * Math.PI, 0.88 * Math.PI);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2.2;
+    for (let ly = 0.32; ly < 0.82; ly += 0.09) {
+      ctx.beginPath();
+      ctx.moveTo(fx + fw * 0.45, fy + fh * ly);
+      ctx.lineTo(fx + fw * 0.55, fy + fh * (ly + 0.07));
+      ctx.moveTo(fx + fw * 0.55, fy + fh * ly);
+      ctx.lineTo(fx + fw * 0.45, fy + fh * (ly + 0.07));
+      ctx.stroke();
+    }
+    drawScallopLaceEdge(ctx, fx, fx + fw, fy + fh * 0.27, 5, trim, false);
+    return canvas;
+  }
+
+  if (activePreset === 'sheerBabydoll') {
+    const base = activeBgColor || '#f9a8d4';
+    const laceCol = isDarkColor(base) ? 'rgba(255,255,255,0.34)' : '#ffffff';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx + fw * 0.23, fy, 9, fh * 0.23);
+    ctx.fillRect(fx + fw * 0.73, fy, 9, fh * 0.23);
+    ctx.fillRect(bx + fw * 0.23, by, 9, fh * 0.28);
+    ctx.fillRect(bx + fw * 0.73, by, 9, fh * 0.28);
+
+    // When layered over a bralette/top as Outerwear, make bust cups sheer too so underlayer shows cleanly
+    ctx.save();
+    ctx.globalAlpha = openFrontCutout && transparentSkin ? 0.44 : 1.0;
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy + fh * 0.24);
+    ctx.quadraticCurveTo(fx + fw * 0.255, fy + fh * 0.16, fx + fw * 0.5, fy + fh * 0.28);
+    ctx.quadraticCurveTo(fx + fw * 0.745, fy + fh * 0.16, fx + fw, fy + fh * 0.24);
+    ctx.lineTo(fx + fw, fy + fh * 0.57);
+    ctx.lineTo(fx, fy + fh * 0.57);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(bx, by + fh * 0.26, fw, fh * 0.28);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = 0.56;
+    ctx.fillStyle = base;
+    ctx.fillRect(fx, fy + fh * 0.57, fw, fh * 0.43);
+    ctx.fillRect(bx, by + fh * 0.54, fw, fh * 0.46);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.52,
+      uv.torsoLeft.w * scale,
+      fh * 0.48
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.52,
+      uv.torsoRight.w * scale,
+      fh * 0.48
+    );
+    ctx.restore();
+
+    drawScallopLaceEdge(ctx, fx, fx + fw, fy + fh * 0.24, 5.5, laceCol, false);
+    drawSatinBow(ctx, fx + fw * 0.5, fy + fh * 0.56, 14, laceCol);
+    return canvas;
+  }
+
+  if (activePreset === 'strappyHarness') {
+    const base = activeBgColor || '#0f172a';
+    if (!transparentSkin) {
+      fillUvBox(uv.torsoFront, config.skinTone);
+      fillUvBox(uv.torsoBack, config.skinTone);
+      fillUvBox(uv.torsoLeft, config.skinTone);
+      fillUvBox(uv.torsoRight, config.skinTone);
+      fillUvBox(uv.torsoTop, config.skinTone);
+      fillUvBox(uv.torsoBottom, config.skinTone);
+      fillUvBox(uv.rightArmFront, rightArmSkin);
+      fillUvBox(uv.leftArmFront, leftArmSkin);
+    }
+
+    ctx.fillStyle = base;
+    ctx.fillRect(fx, fy + fh * 0.31, fw, fh * 0.21);
+    ctx.fillRect(bx, by + fh * 0.31, fw, fh * 0.21);
+    ctx.fillRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.31,
+      uv.torsoLeft.w * scale,
+      fh * 0.21
+    );
+    ctx.fillRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.31,
+      uv.torsoRight.w * scale,
+      fh * 0.21
+    );
+
+    ctx.strokeStyle = base;
+    ctx.lineWidth = 7.5;
+    ctx.beginPath();
+    ctx.moveTo(fx + fw * 0.22, fy);
+    ctx.lineTo(fx + fw * 0.5, fy + fh * 0.26);
+    ctx.lineTo(fx + fw * 0.78, fy);
+    ctx.moveTo(fx + fw * 0.5, fy + fh * 0.26);
+    ctx.lineTo(fx + fw * 0.5, fy + fh * 0.6);
+    ctx.moveTo(fx, fy + fh * 0.6);
+    ctx.lineTo(fx + fw, fy + fh * 0.6);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(fx + fw * 0.5, fy + fh * 0.26, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    return canvas;
+  }
+
+  if (activePreset === 'cutoutHoodie') {
+    const base = activeBgColor || '#18181b';
+    fillUvBox(uv.torsoFront, base);
+    fillUvBox(uv.torsoBack, base);
+    fillUvBox(uv.torsoLeft, base);
+    fillUvBox(uv.torsoRight, base);
+    fillUvBox(uv.torsoTop, base);
+    punchTransparentRect(
+      uv.torsoBottom.x * scale,
+      uv.torsoBottom.y * scale,
+      uv.torsoBottom.w * scale,
+      uv.torsoBottom.h * scale
+    );
     fillLongSleeve(uv.rightArmFront, base, false);
     fillLongSleeve(uv.leftArmFront, base, false);
 
     // Bare midriff / belly across front, back, and sides (Y = 0.64 to 1.0)
-    ctx.fillStyle = config.skinTone;
-    ctx.fillRect(fx, fy + fh * 0.64, fw, fh * 0.36);
-    ctx.fillRect(bx, by + fh * 0.64, fw, fh * 0.36);
-    ctx.fillRect(uv.torsoLeft.x * scale, uv.torsoLeft.y * scale + fh * 0.64, uv.torsoLeft.w * scale, fh * 0.36);
-    ctx.fillRect(uv.torsoRight.x * scale, uv.torsoRight.y * scale + fh * 0.64, uv.torsoRight.w * scale, fh * 0.36);
+    punchTransparentRect(fx, fy + fh * 0.64, fw, fh * 0.36);
+    punchTransparentRect(bx, by + fh * 0.64, fw, fh * 0.36);
+    punchTransparentRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.64,
+      uv.torsoLeft.w * scale,
+      fh * 0.36
+    );
+    punchTransparentRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.64,
+      uv.torsoRight.w * scale,
+      fh * 0.36
+    );
 
-    // Front: Wide chest cutout / keyhole window exposing skin & cleavage (Y = 0.16 to 0.46)
-    const cutX = fx + fw * 0.16;
+    const cutX = fx + fw * 0.18;
     const cutY = fy + fh * 0.16;
-    const cutW = fw * 0.68;
-    const cutH = fh * 0.30;
-    ctx.fillStyle = config.skinTone;
+    const cutW = fw * 0.64;
+    const cutH = fh * 0.31;
+    ctx.save();
     ctx.beginPath();
-    ctx.roundRect(cutX, cutY, cutW, cutH, [cutH * 0.45, cutH * 0.45, cutH * 0.28, cutH * 0.28]);
-    ctx.fill();
+    ctx.roundRect(cutX, cutY, cutW, cutH, [cutH * 0.45, cutH * 0.45, cutH * 0.3, cutH * 0.3]);
+    if (transparentSkin) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = '#000000';
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      ctx.fillStyle = config.skinTone;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(fx + fw * 0.5, cutY + cutH * 0.32);
+      ctx.lineTo(fx + fw * 0.5, cutY + cutH * 0.94);
+      ctx.stroke();
+    }
+    ctx.restore();
 
-    // Subtle cleavage line
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.2)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(fx + fw * 0.5, cutY + cutH * 0.35);
-    ctx.lineTo(fx + fw * 0.5, cutY + cutH * 0.94);
-    ctx.stroke();
-
-    // Stitched piping / trim around the cutout window
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
     ctx.lineWidth = 3.5;
     ctx.beginPath();
-    ctx.roundRect(cutX, cutY, cutW, cutH, [cutH * 0.45, cutH * 0.45, cutH * 0.28, cutH * 0.28]);
+    ctx.roundRect(cutX, cutY, cutW, cutH, [cutH * 0.45, cutH * 0.45, cutH * 0.3, cutH * 0.3]);
     ctx.stroke();
 
-    // Underbust band fabric hem (Y = 0.46 to 0.64) in base black with subtle rib highlight
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.fillRect(fx, fy + fh * 0.62, fw, 4);
     ctx.fillRect(bx, by + fh * 0.62, fw, 4);
 
-    // Subtle navel indentation on midriff
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
-    ctx.beginPath();
-    ctx.ellipse(fx + fw * 0.5, fy + fh * 0.82, 3.5, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(fx + fw * 0.5, fy + fh * 0.82, 3.5, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, 'rgba(255,255,255,0.22)');
+    drawNeckCollar(
+      ctx,
+      fx,
+      fy,
+      fw,
+      fh,
+      config.skinTone,
+      'rgba(255,255,255,0.22)',
+      transparentSkin
+    );
     return canvas;
   }
 
-  if (config.shirtPreset === 'stripedCropHoodie') {
-    const base = config.shirtBgColor || '#18181b';
+  if (activePreset === 'stripedCropHoodie') {
+    const base = activeBgColor || '#18181b';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
     fillUvBox(uv.torsoLeft, base);
     fillUvBox(uv.torsoRight, base);
     fillUvBox(uv.torsoTop, base);
-    fillUvBox(uv.torsoBottom, config.skinTone);
+    punchTransparentRect(
+      uv.torsoBottom.x * scale,
+      uv.torsoBottom.y * scale,
+      uv.torsoBottom.w * scale,
+      uv.torsoBottom.h * scale
+    );
     fillLongSleeve(uv.rightArmFront, base, true);
     fillLongSleeve(uv.leftArmFront, base, true);
 
-    // Bare midriff / belly across front, back, and sides (Y = 0.62 to 1.0)
-    ctx.fillStyle = config.skinTone;
-    ctx.fillRect(fx, fy + fh * 0.62, fw, fh * 0.38);
-    ctx.fillRect(bx, by + fh * 0.62, fw, fh * 0.38);
-    ctx.fillRect(uv.torsoLeft.x * scale, uv.torsoLeft.y * scale + fh * 0.62, uv.torsoLeft.w * scale, fh * 0.38);
-    ctx.fillRect(uv.torsoRight.x * scale, uv.torsoRight.y * scale + fh * 0.62, uv.torsoRight.w * scale, fh * 0.38);
+    punchTransparentRect(fx, fy + fh * 0.62, fw, fh * 0.38);
+    punchTransparentRect(bx, by + fh * 0.62, fw, fh * 0.38);
+    punchTransparentRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.62,
+      uv.torsoLeft.w * scale,
+      fh * 0.38
+    );
+    punchTransparentRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.62,
+      uv.torsoRight.w * scale,
+      fh * 0.38
+    );
 
-    // Cropped hoodie lower elastic hem
     ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.fillRect(fx, fy + fh * 0.59, fw, 5);
     ctx.fillRect(bx, by + fh * 0.59, fw, 5);
 
-    // White drawstring cords hanging from collar
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
@@ -500,89 +1394,103 @@ export function buildShirtAtlasCanvas(
     ctx.quadraticCurveTo(fx + fw * 0.59, fy + fh * 0.32, fx + fw * 0.57, fy + fh * 0.48);
     ctx.stroke();
 
-    // Center drawstring bow knot
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(fx + fw * 0.5, fy + fh * 0.20, 5, 0, Math.PI * 2);
+    ctx.arc(fx + fw * 0.5, fy + fh * 0.2, 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Metal aglets at tips
     ctx.fillStyle = '#94a3b8';
     ctx.fillRect(fx + fw * 0.41, fy + fh * 0.48, 4, 9);
     ctx.fillRect(fx + fw * 0.55, fy + fh * 0.48, 4, 9);
 
-    // Navel on midriff
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
-    ctx.beginPath();
-    ctx.ellipse(fx + fw * 0.5, fy + fh * 0.82, 3.5, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(fx + fw * 0.5, fy + fh * 0.82, 3.5, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#18181b');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#18181b', transparentSkin);
     return canvas;
   }
 
-  if (config.shirtPreset === 'cropTop') {
-    const base = config.shirtBgColor || '#f472b6';
+  if (activePreset === 'cropTop') {
+    const base = activeBgColor || '#f472b6';
+    fillUvBox(uv.torsoFront, base);
+    fillUvBox(uv.torsoBack, base);
+    fillUvBox(uv.torsoLeft, base);
+    fillUvBox(uv.torsoRight, base);
+    fillUvBox(uv.torsoTop, base);
+    punchTransparentRect(
+      uv.torsoBottom.x * scale,
+      uv.torsoBottom.y * scale,
+      uv.torsoBottom.w * scale,
+      uv.torsoBottom.h * scale
+    );
+    fillShortSleeve(uv.rightArmFront, base, rightArmSkin);
+    fillShortSleeve(uv.leftArmFront, base, leftArmSkin);
+
+    punchTransparentRect(fx, fy + fh * 0.72, fw, fh * 0.28);
+    punchTransparentRect(bx, by + fh * 0.72, fw, fh * 0.28);
+    punchTransparentRect(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale + fh * 0.72,
+      uv.torsoLeft.w * scale,
+      fh * 0.28
+    );
+    punchTransparentRect(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale + fh * 0.72,
+      uv.torsoRight.w * scale,
+      fh * 0.28
+    );
+
+    drawWovenNoise(ctx, W, H, 0.03);
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#ffffff', transparentSkin);
+    return canvas;
+  }
+
+  if (activePreset === 'dress') {
+    const base = activeBgColor || '#8b5cf6';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
     fillUvBox(uv.torsoLeft, base);
     fillUvBox(uv.torsoRight, base);
     fillUvBox(uv.torsoTop, base);
     fillUvBox(uv.torsoBottom, base);
-    fillShortSleeve(uv.rightArmFront, base);
-    fillShortSleeve(uv.leftArmFront, base);
-
-    ctx.fillStyle = config.skinTone;
-    ctx.fillRect(fx, fy + fh * 0.72, fw, fh * 0.28);
-    ctx.fillRect(bx, by + fh * 0.72, fw, fh * 0.28);
-
-    drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#ffffff');
-    return canvas;
-  }
-
-  if (config.shirtPreset === 'dress') {
-    const base = config.shirtBgColor || '#8b5cf6';
-    fillUvBox(uv.torsoFront, base);
-    fillUvBox(uv.torsoBack, base);
-    fillUvBox(uv.torsoLeft, base);
-    fillUvBox(uv.torsoRight, base);
-    fillUvBox(uv.torsoTop, base);
-    fillUvBox(uv.torsoBottom, base);
-    fillUvBox(uv.rightArmFront, config.skinTone);
-    fillUvBox(uv.leftArmFront, config.skinTone);
+    fillSkinOrClearUv(uv.rightArmFront, rightArmSkin);
+    fillSkinOrClearUv(uv.leftArmFront, leftArmSkin);
 
     ctx.fillStyle = '#f59e0b';
     ctx.fillRect(fx, fy + fh * 0.78, fw, 10);
     ctx.fillRect(bx, by + fh * 0.78, fw, 10);
 
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#f59e0b');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#f59e0b', transparentSkin);
     return canvas;
   }
 
-  if (config.shirtPreset === 'tankTop') {
-    const base = config.shirtBgColor || '#3b82f6';
+  if (activePreset === 'tankTop') {
+    const base = activeBgColor || '#3b82f6';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
     fillUvBox(uv.torsoLeft, base);
     fillUvBox(uv.torsoRight, base);
     fillUvBox(uv.torsoTop, base);
     fillUvBox(uv.torsoBottom, base);
-    fillUvBox(uv.rightArmFront, config.skinTone);
-    fillUvBox(uv.leftArmFront, config.skinTone);
+    fillSkinOrClearUv(uv.rightArmFront, rightArmSkin);
+    fillSkinOrClearUv(uv.leftArmFront, leftArmSkin);
 
-    ctx.fillStyle = config.skinTone;
-    ctx.fillRect(fx + fw * 0.22, fy, fw * 0.56, fh * 0.24);
-    ctx.fillRect(bx + fw * 0.22, by, fw * 0.56, fh * 0.24);
+    punchTransparentRect(fx + fw * 0.22, fy, fw * 0.56, fh * 0.24);
+    punchTransparentRect(bx + fw * 0.22, by, fw * 0.56, fh * 0.24);
 
     drawWovenNoise(ctx, W, H, 0.03);
     return canvas;
   }
 
-  if (config.shirtPreset === 'hoodie') {
-    const base = config.shirtBgColor || '#334155';
+  if (activePreset === 'hoodie') {
+    const base = activeBgColor || '#334155';
     fillUvBox(uv.torsoFront, base);
     fillUvBox(uv.torsoBack, base);
     fillUvBox(uv.torsoLeft, base);
@@ -604,14 +1512,14 @@ export function buildShirtAtlasCanvas(
     ctx.stroke();
 
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#1e293b');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#1e293b', transparentSkin);
     return canvas;
   }
 
-  if (config.shirtPreset === 'jacket') {
-    const innerTee = config.shirtBgColor || '#1d4ed8';
-    const jacketBlack = '#18181b';
-    const lapelDark = '#27272a';
+  if (activePreset === 'jacket') {
+    const innerTee = activeBgColor || '#1d4ed8';
+    const jacketBlack = openFrontCutout && activeBgColor ? activeBgColor : '#18181b';
+    const lapelDark = isDarkColor(jacketBlack) ? '#27272a' : 'rgba(15,23,42,0.28)';
     fillUvBox(uv.torsoFront, jacketBlack);
     fillUvBox(uv.torsoBack, jacketBlack);
     fillUvBox(uv.torsoLeft, jacketBlack);
@@ -621,19 +1529,19 @@ export function buildShirtAtlasCanvas(
     fillUvBox(uv.rightArmFront, jacketBlack);
     fillUvBox(uv.leftArmFront, jacketBlack);
 
-    // Center open inner tee strip (exactly matching Bacon Hair jacket silhouette)
     const innerW = fw * 0.44;
     const innerX = fx + (fw - innerW) * 0.5;
-    ctx.fillStyle = innerTee;
-    ctx.fillRect(innerX, fy, innerW, fh);
+    if (openFrontCutout && transparentSkin) {
+      ctx.clearRect(innerX, fy, innerW, fh);
+    } else {
+      ctx.fillStyle = innerTee;
+      ctx.fillRect(innerX, fy, innerW, fh);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(fx + fw * 0.5, fy + fh * 0.46, fw * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // Subtle graphic emblem on inner tee
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.beginPath();
-    ctx.arc(fx + fw * 0.5, fy + fh * 0.46, fw * 0.11, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Jacket lapel seams & zipper teeth
     ctx.fillStyle = lapelDark;
     ctx.fillRect(innerX - 7, fy, 7, fh);
     ctx.fillRect(innerX + innerW, fy, 7, fh);
@@ -644,12 +1552,12 @@ export function buildShirtAtlasCanvas(
     }
 
     drawWovenNoise(ctx, W, H, 0.035);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#3f3f46');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#3f3f46', transparentSkin);
     return canvas;
   }
 
-  if (config.shirtPreset === 'flannel') {
-    const baseRed = config.shirtBgColor || '#b91c1c';
+  if (activePreset === 'flannel') {
+    const baseRed = activeBgColor || '#b91c1c';
     const paintPlaid = (x: number, y: number, w: number, h: number) => {
       ctx.save();
       ctx.beginPath();
@@ -676,29 +1584,74 @@ export function buildShirtAtlasCanvas(
 
     paintPlaid(fx, fy, fw, fh);
     paintPlaid(bx, by, fw, fh);
-    paintPlaid(uv.torsoLeft.x * scale, uv.torsoLeft.y * scale, uv.torsoLeft.w * scale, uv.torsoLeft.h * scale);
-    paintPlaid(uv.torsoRight.x * scale, uv.torsoRight.y * scale, uv.torsoRight.w * scale, uv.torsoRight.h * scale);
-    paintPlaid(uv.torsoTop.x * scale, uv.torsoTop.y * scale, uv.torsoTop.w * scale, uv.torsoTop.h * scale);
-    paintPlaid(uv.torsoBottom.x * scale, uv.torsoBottom.y * scale, uv.torsoBottom.w * scale, uv.torsoBottom.h * scale);
-    paintPlaid(uv.rightArmFront.x * scale, uv.rightArmFront.y * scale, uv.rightArmFront.w * scale, uv.rightArmFront.h * scale);
-    paintPlaid(uv.leftArmFront.x * scale, uv.leftArmFront.y * scale, uv.leftArmFront.w * scale, uv.leftArmFront.h * scale);
+    paintPlaid(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale,
+      uv.torsoLeft.w * scale,
+      uv.torsoLeft.h * scale
+    );
+    paintPlaid(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale,
+      uv.torsoRight.w * scale,
+      uv.torsoRight.h * scale
+    );
+    paintPlaid(
+      uv.torsoTop.x * scale,
+      uv.torsoTop.y * scale,
+      uv.torsoTop.w * scale,
+      uv.torsoTop.h * scale
+    );
+    paintPlaid(
+      uv.torsoBottom.x * scale,
+      uv.torsoBottom.y * scale,
+      uv.torsoBottom.w * scale,
+      uv.torsoBottom.h * scale
+    );
+    paintPlaid(
+      uv.rightArmFront.x * scale,
+      uv.rightArmFront.y * scale,
+      uv.rightArmFront.w * scale,
+      uv.rightArmFront.h * scale
+    );
+    paintPlaid(
+      uv.leftArmFront.x * scale,
+      uv.leftArmFront.y * scale,
+      uv.leftArmFront.w * scale,
+      uv.leftArmFront.h * scale
+    );
 
-    // Center button placket & pocket flaps
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
-    ctx.fillRect(fx + fw * 0.47, fy, fw * 0.06, fh);
-    ctx.fillStyle = '#e2e8f0';
-    for (let k = 0; k < 5; k++) {
-      ctx.beginPath();
-      ctx.arc(fx + fw * 0.5, fy + fh * (0.2 + k * 0.17), 4.5, 0, Math.PI * 2);
-      ctx.fill();
+    if (openFrontCutout && transparentSkin) {
+      // Unbuttoned open flannel revealing base top underneath
+      const openW = fw * 0.34;
+      const openX = fx + (fw - openW) * 0.5;
+      ctx.clearRect(openX, fy, openW, fh);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.fillRect(openX - 7, fy, 7, fh);
+      ctx.fillRect(openX + openW, fy, 7, fh);
+      ctx.fillStyle = '#e2e8f0';
+      for (let k = 0; k < 5; k++) {
+        ctx.beginPath();
+        ctx.arc(openX - 4, fy + fh * (0.2 + k * 0.17), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.fillRect(fx + fw * 0.47, fy, fw * 0.06, fh);
+      ctx.fillStyle = '#e2e8f0';
+      for (let k = 0; k < 5; k++) {
+        ctx.beginPath();
+        ctx.arc(fx + fw * 0.5, fy + fh * (0.2 + k * 0.17), 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     drawWovenNoise(ctx, W, H, 0.04);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#1e293b');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#1e293b', transparentSkin);
     return canvas;
   }
 
-  if (config.shirtPreset === 'stripes') {
-    const base = config.shirtBgColor || '#0f766e';
+  if (activePreset === 'stripes') {
+    const base = activeBgColor || '#0f766e';
     const paintStripes = (x: number, y: number, w: number, h: number) => {
       ctx.save();
       ctx.beginPath();
@@ -717,19 +1670,29 @@ export function buildShirtAtlasCanvas(
 
     paintStripes(fx, fy, fw, fh);
     paintStripes(bx, by, fw, fh);
-    paintStripes(uv.torsoLeft.x * scale, uv.torsoLeft.y * scale, uv.torsoLeft.w * scale, uv.torsoLeft.h * scale);
-    paintStripes(uv.torsoRight.x * scale, uv.torsoRight.y * scale, uv.torsoRight.w * scale, uv.torsoRight.h * scale);
+    paintStripes(
+      uv.torsoLeft.x * scale,
+      uv.torsoLeft.y * scale,
+      uv.torsoLeft.w * scale,
+      uv.torsoLeft.h * scale
+    );
+    paintStripes(
+      uv.torsoRight.x * scale,
+      uv.torsoRight.y * scale,
+      uv.torsoRight.w * scale,
+      uv.torsoRight.h * scale
+    );
     fillUvBox(uv.torsoTop, base);
     fillUvBox(uv.torsoBottom, base);
-    fillShortSleeve(uv.rightArmFront, base);
-    fillShortSleeve(uv.leftArmFront, base);
+    fillShortSleeve(uv.rightArmFront, base, rightArmSkin);
+    fillShortSleeve(uv.leftArmFront, base, leftArmSkin);
     drawWovenNoise(ctx, W, H, 0.03);
-    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#f8fafc');
+    drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, '#f8fafc', transparentSkin);
     return canvas;
   }
 
   // Default: "I ❤️" Split Graphic Tee
-  const base = config.shirtBgColor || '#f8fafc';
+  const base = activeBgColor || '#f8fafc';
   const darkBase = isDarkColor(base);
   const ink = darkBase ? '#f8fafc' : '#0f172a';
   const rib = darkBase ? 'rgba(255,255,255,0.22)' : '#cbd5e1';
@@ -740,17 +1703,16 @@ export function buildShirtAtlasCanvas(
   fillUvBox(uv.torsoRight, base);
   fillUvBox(uv.torsoTop, base);
   fillUvBox(uv.torsoBottom, base);
-  fillShortSleeve(uv.rightArmFront, base);
-  fillShortSleeve(uv.leftArmFront, base);
+  fillShortSleeve(uv.rightArmFront, base, rightArmSkin);
+  fillShortSleeve(uv.leftArmFront, base, leftArmSkin);
 
-  // Subtle side shadow seams
   ctx.fillStyle = darkBase ? 'rgba(0,0,0,0.2)' : 'rgba(15,23,42,0.06)';
   ctx.fillRect(fx, fy, 5, fh);
   ctx.fillRect(fx + fw - 5, fy, 5, fh);
 
   drawSplitGraphic(ctx, fx, fy, fw, fh, config.shirtGraphicText, ink);
   drawWovenNoise(ctx, W, H, 0.03);
-  drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, rib);
+  drawNeckCollar(ctx, fx, fy, fw, fh, config.skinTone, rib, transparentSkin);
   return canvas;
 }
 
@@ -793,6 +1755,113 @@ function createCanvasTex(
   return tex;
 }
 
+function applyLegwearLayer(
+  ctx: CanvasRenderingContext2D,
+  legwear: LegwearId,
+  legwearColor: string,
+  startY: number
+) {
+  if (legwear === 'none') return;
+  const baseCol = legwearColor || '#18181b';
+  const dark = isDarkColor(baseCol);
+  const sockStartY = Math.max(startY, 108);
+
+  if (legwear === 'thighHighSolid') {
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, sockStartY, 256, 256 - sockStartY);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)';
+    ctx.fillRect(0, sockStartY, 256, 6);
+    for (let x = 0; x < 256; x += 5) {
+      ctx.fillStyle = dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.035)';
+      ctx.fillRect(x, sockStartY + 8, 1, 256 - sockStartY - 8);
+    }
+    return;
+  }
+
+  if (legwear === 'thighHighStriped') {
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, sockStartY, 256, 256 - sockStartY);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.16)';
+    ctx.fillRect(0, sockStartY, 256, 5);
+
+    const stripeCol = dark ? '#ffffff' : '#18181b';
+    ctx.fillStyle = stripeCol;
+    ctx.fillRect(0, sockStartY + 10, 256, 6);
+    ctx.fillRect(0, sockStartY + 21, 256, 6);
+    ctx.fillRect(0, sockStartY + 32, 256, 6);
+    return;
+  }
+
+  if (legwear === 'fishnets') {
+    const netStart = Math.max(startY, 44);
+    drawFishnetGrid(ctx, 0, netStart, 256, 256 - netStart, baseCol, 15, 2.1);
+    // Elastic lace thigh/waist trim
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, netStart, 256, 5);
+    return;
+  }
+
+  if (legwear === 'sheerStockings') {
+    const weltY = Math.max(startY + 6, 86);
+    ctx.save();
+    ctx.globalAlpha = 0.62;
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, weltY, 256, 256 - weltY);
+    ctx.restore();
+
+    // Lace stay-up welt band
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, weltY - 8, 256, 10);
+    drawScallopLaceEdge(ctx, 0, 256, weltY - 8, 5, baseCol, false);
+    return;
+  }
+
+  if (legwear === 'legWarmers') {
+    // Cozy ribbed knit cuffs starting below knee (Y = 148..256)
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, 148, 256, 108);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.09)';
+    for (let x = 4; x < 256; x += 8) {
+      ctx.fillRect(x, 148, 2, 108);
+    }
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.2)' : 'rgba(15,23,42,0.14)';
+    ctx.fillRect(0, 148, 256, 6);
+  }
+}
+
+function buildLegwearLayerCanvas(
+  legwear: LegwearId,
+  legwearColor: string,
+  bottomPreset: BottomPresetId
+): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 256);
+
+  if (legwear !== 'none') {
+    const startY =
+      bottomPreset === 'lacePanties' || bottomPreset === 'garterBriefs'
+        ? 62
+        : bottomPreset === 'pleatedSkirt' ||
+            bottomPreset === 'tennisSkirt' ||
+            bottomPreset === 'tulleSkirt'
+          ? 88
+          : bottomPreset === 'shorts'
+            ? 114
+            : 108;
+    applyLegwearLayer(ctx, legwear, legwearColor, startY);
+  } else if (bottomPreset === 'shorts') {
+    // Classic athletic tube socks under shorts when Bare Legs is chosen
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 215, 256, 41);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(0, 222, 256, 4);
+  }
+  return c;
+}
+
 function buildPantsTexture(
   bottomPreset: BottomPresetId,
   skinTone: string,
@@ -800,20 +1869,36 @@ function buildPantsTexture(
   maxAnisotropy: number,
   config?: StudioConfig,
   robloxImages: RobloxImageCache = {},
-  side: 'left' | 'right' = 'left'
+  side: 'left' | 'right' = 'left',
+  transparentSkin = true
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext('2d')!;
+  const legwear = config?.legwear ?? 'none';
+  const legwearColor = config?.legwearColor ?? '#18181b';
+
+  const paintBareOrClear = (y: number, h: number) => {
+    if (transparentSkin) {
+      ctx.clearRect(0, y, 256, h);
+    } else {
+      ctx.fillStyle = skinTone;
+      ctx.fillRect(0, y, 256, h);
+    }
+  };
 
   if (bottomPreset === 'roblox' && config?.robloxAvatar) {
     const legSkin =
       side === 'left'
         ? config.robloxAvatar.bodyColors.leftLegColor
         : config.robloxAvatar.bodyColors.rightLegColor;
-    ctx.fillStyle = legSkin;
-    ctx.fillRect(0, 0, 256, 256);
+    if (transparentSkin) {
+      ctx.clearRect(0, 0, 256, 256);
+    } else {
+      ctx.fillStyle = legSkin;
+      ctx.fillRect(0, 0, 256, 256);
+    }
 
     const pantsAsset =
       config.robloxAvatar.assets.find((a) => a.category === 'pants') ||
@@ -840,8 +1925,6 @@ function buildPantsTexture(
       } else {
         const analyzed = analyzeImageCanvas(pantsImg);
         const b = analyzed.bounds;
-        // On Roblox 420x420 clothing mannequin thumbnails, y=0.28..0.59 is bare grey mannequin torso;
-        // actual legs/pants span y=0.60..0.95!
         const upperColor = sampleRegionColor(
           analyzed.canvas,
           b.x + b.w * 0.31,
@@ -859,13 +1942,11 @@ function buildPantsTexture(
           upperColor
         );
 
-        // Fill base trousers & ankle zones first so edges never show bare dummy grey
         ctx.fillStyle = upperColor;
         ctx.fillRect(0, 0, 256, 178);
         ctx.fillStyle = lowerColor;
         ctx.fillRect(0, 178, 256, 78);
 
-        // Project left or right leg front strip cleanly (excluding mannequin torso above y=0.62)
         const legSrcX = side === 'left' ? b.x + b.w * 0.29 : b.x + b.w * 0.47;
         ctx.drawImage(
           analyzed.canvas,
@@ -887,86 +1968,145 @@ function buildPantsTexture(
 
   if (bottomPreset === 'dolphinShorts') {
     const baseShorts = bottomColor || '#18181b';
-    // 1. Shorts (Y = 0 to 76)
+    const trimCol = isDarkColor(baseShorts) ? '#ffffff' : '#0f172a';
     ctx.fillStyle = baseShorts;
     ctx.fillRect(0, 0, 256, 76);
 
-    // Elastic waistband (Y = 0 to 14)
     ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
     ctx.fillRect(0, 0, 256, 14);
-    // Drawstring bow at front center waistband
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = trimCol;
     ctx.fillRect(124, 4, 8, 4);
     ctx.fillRect(122, 8, 4, 9);
     ctx.fillRect(130, 8, 4, 9);
 
-    // Dolphin shorts curved white piping along the bottom and side slits:
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = trimCol;
     ctx.fillRect(0, 72, 256, 4);
-    // Upward side notch curves (dolphin piping)
     ctx.lineWidth = 4;
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = trimCol;
     ctx.beginPath();
     ctx.arc(32, 74, 18, Math.PI, Math.PI * 2);
     ctx.arc(224, 74, 18, Math.PI, Math.PI * 2);
     ctx.stroke();
 
-    // 2. Bare thigh skin (Y = 76 to 134)
-    ctx.fillStyle = skinTone;
-    ctx.fillRect(0, 76, 256, 58);
-    // Soft shadow under shorts hem
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
-    ctx.fillRect(0, 76, 256, 6);
+    paintBareOrClear(76, 180);
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
+      ctx.fillRect(0, 76, 256, 6);
+      applyLegwearLayer(ctx, legwear, legwearColor, 108);
+    }
+    return createCanvasTex(c, maxAnisotropy);
+  }
 
-    // 3. Black athletic thigh-high socks with triple white stripes (Y = 134 to 256)
-    ctx.fillStyle = '#18181b';
-    ctx.fillRect(0, 134, 256, 122);
+  if (
+    bottomPreset === 'pleatedSkirt' ||
+    bottomPreset === 'tennisSkirt' ||
+    bottomPreset === 'tulleSkirt'
+  ) {
+    // Under-skirt safety bloomers (Y = 0..48) in matching/neutral tone
+    const bloomerCol = bottomPreset === 'tennisSkirt' ? bottomColor || '#f8fafc' : '#18181b';
+    ctx.fillStyle = bloomerCol;
+    ctx.fillRect(0, 0, 256, 48);
 
-    // Sock elastic top cuff
-    ctx.fillStyle = '#27272a';
-    ctx.fillRect(0, 134, 256, 5);
+    paintBareOrClear(48, 208);
+    if (!transparentSkin) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+      ctx.fillRect(0, 48, 256, 8);
+      applyLegwearLayer(ctx, legwear, legwearColor, 88);
+    }
+    return createCanvasTex(c, maxAnisotropy);
+  }
 
-    // Triple crisp white athletic stripes (matching IMG_5073)
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 142, 256, 6);
-    ctx.fillRect(0, 152, 256, 6);
-    ctx.fillRect(0, 162, 256, 6);
+  if (bottomPreset === 'lacePanties' || bottomPreset === 'garterBriefs') {
+    const base = bottomColor || '#18181b';
+    const dark = isDarkColor(base);
+    const laceTrim = dark ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.65)';
 
-    // Subtle knit texture down the sock
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
-    for (let x = 0; x < 256; x += 4) {
-      ctx.fillRect(x, 170, 1, 86);
+    paintBareOrClear(0, 256);
+    if (!transparentSkin) {
+      applyLegwearLayer(ctx, legwear, legwearColor, 62);
+    }
+
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(256, 0);
+    ctx.lineTo(256, 18);
+    ctx.quadraticCurveTo(192, 46, 128, 44);
+    ctx.quadraticCurveTo(64, 46, 0, 18);
+    ctx.closePath();
+    ctx.fill();
+
+    drawScallopLaceEdge(ctx, 0, 256, 16, 5, laceTrim, false);
+    drawSatinBow(ctx, 128, 12, 11, dark ? '#f472b6' : '#ffffff');
+
+    if (bottomPreset === 'garterBriefs') {
+      ctx.fillStyle = base;
+      ctx.fillRect(68, 22, 8, 66);
+      ctx.fillRect(180, 22, 8, 66);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(67, 82, 10, 7);
+      ctx.fillRect(179, 82, 10, 7);
     }
 
     return createCanvasTex(c, maxAnisotropy);
   }
 
-  if (bottomPreset === 'pleatedSkirt') {
-    // Under skirt safety shorts / bloomers (Y = 0 to 48)
-    ctx.fillStyle = '#18181b';
-    ctx.fillRect(0, 0, 256, 48);
+  if (bottomPreset === 'momJeans') {
+    const denim = bottomColor || '#60a5fa';
+    ctx.fillStyle = denim;
+    ctx.fillRect(0, 0, 256, 256);
 
-    // Bare thigh skin (Y = 48 to 105)
-    ctx.fillStyle = skinTone;
-    ctx.fillRect(0, 48, 256, 57);
-    // Soft shadow under skirt
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
-    ctx.fillRect(0, 48, 256, 8);
+    const wash = ctx.createRadialGradient(128, 112, 16, 128, 118, 96);
+    wash.addColorStop(0, 'rgba(255,255,255,0.22)');
+    wash.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 24, 256, 200);
 
-    // Alternating black and white horizontal striped thigh-high stockings (Y = 105 to 256, matching IMG_5072)
-    const stripeH = 12;
-    let isWhite = false;
-    for (let y = 105; y < 256; y += stripeH) {
-      const h = Math.min(stripeH, 256 - y);
-      ctx.fillStyle = isWhite ? '#ffffff' : '#18181b';
-      ctx.fillRect(0, y, 256, h);
-      isWhite = !isWhite;
-    }
+    ctx.fillStyle = 'rgba(15,23,42,0.22)';
+    ctx.fillRect(0, 0, 256, 22);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, 22);
+    ctx.lineTo(256, 22);
+    ctx.moveTo(128, 22);
+    ctx.lineTo(128, 64);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
-    // Sock top elastic band
-    ctx.fillStyle = '#18181b';
-    ctx.fillRect(0, 105, 256, 4);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(36, 26, 44, 0.1 * Math.PI, 0.52 * Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(220, 26, 44, 0.48 * Math.PI, 0.9 * Math.PI);
+    ctx.stroke();
 
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(0, 226, 256, 30);
+    ctx.fillStyle = 'rgba(15,23,42,0.24)';
+    ctx.fillRect(0, 224, 256, 4);
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (bottomPreset === 'wideLegPants') {
+    const baseColor = bottomColor || '#334155';
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, 256, 256);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.24)';
+    ctx.fillRect(0, 0, 256, 20);
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(74, 20, 5, 220);
+    ctx.fillRect(178, 20, 5, 220);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(80, 20, 3, 220);
+    ctx.fillRect(184, 20, 3, 220);
+    ctx.fillRect(0, 240, 256, 16);
+    drawWovenNoise(ctx, 256, 256, 0.03);
     return createCanvasTex(c, maxAnisotropy);
   }
 
@@ -975,14 +2115,11 @@ function buildPantsTexture(
     ctx.fillStyle = baseColor;
     ctx.fillRect(0, 0, 256, 256);
 
-    // Waistband
     ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
     ctx.fillRect(0, 0, 256, 18);
-    // White side athletic stripes
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(8, 0, 6, 236);
     ctx.fillRect(242, 0, 6, 236);
-    // Ribbed ankle cuff
     ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     ctx.fillRect(0, 236, 256, 20);
 
@@ -991,22 +2128,23 @@ function buildPantsTexture(
 
   if (bottomPreset === 'shorts') {
     const baseColor = bottomColor || '#2563eb';
-    // Shorts
     ctx.fillStyle = baseColor;
     ctx.fillRect(0, 0, 256, 100);
     ctx.fillStyle = 'rgba(0,0,0,0.18)';
     ctx.fillRect(0, 0, 256, 16);
     ctx.fillRect(0, 94, 256, 6);
 
-    // Bare legs
-    ctx.fillStyle = skinTone;
-    ctx.fillRect(0, 100, 256, 115);
-
-    // White crew socks
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 215, 256, 41);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(0, 222, 256, 4);
+    paintBareOrClear(100, 156);
+    if (!transparentSkin) {
+      if (legwear === 'none') {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(0, 215, 256, 41);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(0, 222, 256, 4);
+      } else {
+        applyLegwearLayer(ctx, legwear, legwearColor, 114);
+      }
+    }
 
     return createCanvasTex(c, maxAnisotropy);
   }
@@ -1015,7 +2153,6 @@ function buildPantsTexture(
   ctx.fillStyle = bottomColor || '#334155';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle denim diagonal weave
   ctx.strokeStyle = 'rgba(255,255,255,0.03)';
   ctx.lineWidth = 1.5;
   for (let i = -256; i < 256; i += 6) {
@@ -1025,7 +2162,6 @@ function buildPantsTexture(
     ctx.stroke();
   }
 
-  // Waistband + soft vertical knee highlight + subtle hem
   ctx.fillStyle = 'rgba(15,23,42,0.28)';
   ctx.fillRect(0, 0, 256, 18);
   ctx.fillRect(0, 236, 256, 20);
@@ -1034,7 +2170,6 @@ function buildPantsTexture(
   ctx.ellipse(128, 128, 74, 86, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle pocket curve
   ctx.strokeStyle = 'rgba(15,23,42,0.35)';
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -1155,18 +2290,19 @@ function hasTransparentDecalMargins(img: HTMLImageElement): boolean {
 
 function buildFaceTexture(
   skinTone: string,
-  bodyType: StudioConfig['bodyType'],
+  _bodyType: StudioConfig['bodyType'],
   maxAnisotropy: number,
   config?: StudioConfig,
   robloxImages: RobloxImageCache = {}
 ): THREE.CanvasTexture {
+  const SIZE = 512;
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  c.width = SIZE;
+  c.height = SIZE;
   const ctx = c.getContext('2d')!;
   const headColor = config?.robloxAvatar?.bodyColors.headColor ?? skinTone;
   ctx.fillStyle = headColor;
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, SIZE, SIZE);
 
   if (config?.robloxAvatar) {
     const faceAsset = config.robloxAvatar.assets.find((a) => a.category === 'face');
@@ -1175,11 +2311,11 @@ function buildFaceTexture(
 
     if (faceImg) {
       if (isDirectTexture) {
-        ctx.drawImage(faceImg, 18, 22, 220, 212);
+        ctx.drawImage(faceImg, 36, 44, 440, 424);
       } else {
         const analyzed = analyzeImageCanvas(faceImg);
         const b = analyzed.bounds;
-        ctx.drawImage(analyzed.canvas, b.x, b.y, b.w, b.h, 28, 34, 200, 190);
+        ctx.drawImage(analyzed.canvas, b.x, b.y, b.w, b.h, 56, 68, 400, 380);
       }
       return createCanvasTex(c, maxAnisotropy);
     }
@@ -1192,10 +2328,10 @@ function buildFaceTexture(
       const analyzed = analyzeImageCanvas(dynImg);
       const b = analyzed.bounds;
       const aspect = b.w / Math.max(1, b.h);
-      const targetW = 192;
-      const targetH = Math.min(182, targetW / Math.max(0.4, aspect));
-      const dx = (256 - targetW) * 0.5;
-      const dy = (256 - targetH) * 0.52;
+      const targetW = 384;
+      const targetH = Math.min(364, targetW / Math.max(0.4, aspect));
+      const dx = (SIZE - targetW) * 0.5;
+      const dy = (SIZE - targetH) * 0.52;
       ctx.drawImage(analyzed.canvas, b.x, b.y, b.w, b.h, dx, dy, targetW, targetH);
       return createCanvasTex(c, maxAnisotropy);
     }
@@ -1208,74 +2344,708 @@ function buildFaceTexture(
     const dynThumbImg = dynThumbSrc ? robloxImages[dynThumbSrc] : null;
     const headRenderImg = dynThumbImg || headshotImg || dynImg;
     if (headRenderImg) {
+      ctx.save();
+      ctx.scale(2, 2);
       drawFeatheredFaceFromHeadRender(ctx, headRenderImg);
+      ctx.restore();
       return createCanvasTex(c, maxAnisotropy);
     }
   }
 
-  const isWoman = bodyType === 'woman';
+  const faceStyle: FemaleFaceStyle = config?.femaleFace ?? 'sweet';
+  const cxLeft = 162;
+  const cxRight = 350;
+  const eyeY = 278;
+  const mouthY = 386;
 
-  // Subtle warm cheek blush (softer and wider for woman)
-  ctx.fillStyle = isWoman ? 'rgba(244, 114, 182, 0.22)' : 'rgba(244, 114, 182, 0.14)';
-  ctx.beginPath();
-  ctx.ellipse(isWoman ? 68 : 72, isWoman ? 154 : 152, isWoman ? 26 : 22, isWoman ? 15 : 12, 0, 0, Math.PI * 2);
-  ctx.ellipse(isWoman ? 188 : 184, isWoman ? 154 : 152, isWoman ? 26 : 22, isWoman ? 15 : 12, 0, 0, Math.PI * 2);
-  ctx.fill();
+  const drawHatchBlush = (cx: number, cy: number, side: -1 | 1, count = 6, color = 'rgba(224, 108, 144, 0.72)') => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < count; i++) {
+      const t = i / Math.max(1, count - 1) - 0.5;
+      const x = cx + t * 56;
+      const tilt = side === -1 ? -10 : -7;
+      ctx.beginPath();
+      ctx.moveTo(x - tilt * 0.5, cy - 14);
+      ctx.lineTo(x + tilt * 0.5, cy + 14);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
 
-  if (isWoman) {
-    // Elegant arched feminine eyebrows + subtle upper eyelashes
-    ctx.strokeStyle = '#18181b';
+  const drawSoftBlush = (cx: number, cy: number, rx: number, ry: number, color: string) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(244, 114, 182, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  if (faceStyle === 'classicSmile') {
+    // Classic iconic Roblox :) face
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.ellipse(186, 266, 20, 38, 0, 0, Math.PI * 2);
+    ctx.ellipse(326, 266, 20, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 14;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(256, 304, 72, 0.23 * Math.PI, 0.77 * Math.PI);
+    ctx.stroke();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'kawaii') {
+    // IMG_5143: Big tall glossy dark eyes, outer corner lashes, hatch blush + :D open mouth
+    drawSoftBlush(148, 344, 52, 30, 'rgba(244, 114, 182, 0.32)');
+    drawSoftBlush(364, 344, 52, 30, 'rgba(244, 114, 182, 0.32)');
+    drawHatchBlush(150, 356, -1, 6, 'rgba(225, 112, 148, 0.52)');
+    drawHatchBlush(362, 356, 1, 6, 'rgba(225, 112, 148, 0.52)');
+    drawHatchBlush(256, 326, -1, 6, 'rgba(218, 108, 138, 0.58)');
+
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? cxLeft : cxRight;
+      ctx.save();
+      // Sclera & bold dark rim
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY, 47, 60, side * -0.05, 0, Math.PI * 2);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fill();
+      ctx.lineWidth = 7.5;
+      ctx.strokeStyle = '#241b1b';
+      ctx.stroke();
+
+      ctx.clip();
+      // Large dark iris offset slightly inward
+      const irisCx = cx - side * 5;
+      ctx.beginPath();
+      ctx.ellipse(irisCx, eyeY + 2, 36, 48, 0, 0, Math.PI * 2);
+      const ig = ctx.createLinearGradient(irisCx, eyeY - 46, irisCx, eyeY + 50);
+      ig.addColorStop(0, '#120d10');
+      ig.addColorStop(0.62, '#1f1318');
+      ig.addColorStop(1, '#582e3d');
+      ctx.fillStyle = ig;
+      ctx.fill();
+
+      // Bottom inner crescent highlight
+      ctx.fillStyle = 'rgba(196, 132, 152, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(irisCx, eyeY + 34, 22, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Signature kawaii notched left white crescent
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(irisCx - 30, eyeY - 18);
+      ctx.quadraticCurveTo(irisCx - 42, eyeY + 4, irisCx - 24, eyeY + 36);
+      ctx.quadraticCurveTo(irisCx - 10, eyeY + 26, irisCx - 16, eyeY + 6);
+      ctx.lineTo(irisCx - 2, eyeY + 2);
+      ctx.lineTo(irisCx - 14, eyeY - 8);
+      ctx.quadraticCurveTo(irisCx - 16, eyeY - 24, irisCx - 30, eyeY - 18);
+      ctx.fill();
+
+      // Glossy round catchlights
+      ctx.beginPath();
+      ctx.arc(irisCx + 2, eyeY - 22, 10.5, 0, Math.PI * 2);
+      ctx.arc(irisCx + 15, eyeY - 14, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 3 Cute outer eyelashes
+      ctx.strokeStyle = '#181111';
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      for (const [dx0, dy0, dx1, dy1] of [
+        [34, -42, 46, -56],
+        [42, -28, 57, -38],
+        [46, -12, 60, -17],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * dx0, eyeY + dy0);
+        ctx.quadraticCurveTo(
+          cx + side * ((dx0 + dx1) * 0.55),
+          eyeY + (dy0 + dy1) * 0.5 + 3,
+          cx + side * dx1,
+          eyeY + dy1
+        );
+        ctx.stroke();
+      }
+    }
+
+    // Open :D happy mouth
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(222, mouthY - 8);
+    ctx.quadraticCurveTo(256, mouthY - 2, 290, mouthY - 8);
+    ctx.quadraticCurveTo(286, mouthY + 34, 256, mouthY + 34);
+    ctx.quadraticCurveTo(226, mouthY + 34, 222, mouthY - 8);
+    ctx.closePath();
+    ctx.fillStyle = '#c05c76';
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#7c2b43';
+    ctx.stroke();
+    ctx.clip();
+
+    ctx.fillStyle = '#8b2f49';
+    ctx.beginPath();
+    ctx.ellipse(256, mouthY - 6, 40, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'catSmile') {
+    // IMG_5145: Bold rounded shaded anime eyes, round cheek blush, wavy :3 mouth
+    drawSoftBlush(158, 344, 40, 34, 'rgba(196, 114, 118, 0.36)');
+    drawSoftBlush(354, 344, 40, 34, 'rgba(196, 114, 118, 0.36)');
+
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? cxLeft : cxRight;
+      ctx.save();
+      // Eye shape with slight inner rounding
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY, 54, 54, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fill();
+      ctx.clip();
+
+      // Cool grey top eyelid shade
+      ctx.fillStyle = '#b4b8bf';
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY - 26, 62, 42, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inner shaded iris
+      const irisCx = cx - side * 14;
+      const irisCy = eyeY + 8;
+      ctx.beginPath();
+      ctx.ellipse(irisCx, irisCy, 25, 34, 0, 0, Math.PI * 2);
+      const ig = ctx.createLinearGradient(irisCx, irisCy - 32, irisCx, irisCy + 34);
+      ig.addColorStop(0, '#52525b');
+      ig.addColorStop(0.55, '#71717a');
+      ig.addColorStop(1, '#d4d4d8');
+      ctx.fillStyle = ig;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#18181b';
+      ctx.stroke();
+
+      // Pupil + soft inner shine
+      ctx.fillStyle = '#3f3f46';
+      ctx.beginPath();
+      ctx.ellipse(irisCx, irisCy - 4, 13, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(irisCx - 16, irisCy - 8, 12, 0, Math.PI * 2);
+      ctx.arc(irisCx - 5, irisCy + 19, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Thick bold black upper arch + winged corner lash
+      ctx.fillStyle = '#141416';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 46, eyeY - 28);
+      ctx.quadraticCurveTo(cx + side * 4, eyeY - 76, cx + side * 56, eyeY + 18);
+      ctx.lineTo(cx + side * 72, eyeY + 26);
+      ctx.lineTo(cx + side * 48, eyeY + 38);
+      ctx.quadraticCurveTo(cx + side * 42, eyeY - 42, cx - side * 46, eyeY - 12);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wavy :3 cat mouth
+    ctx.strokeStyle = '#141416';
+    ctx.lineWidth = 7.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(202, mouthY - 10);
+    ctx.quadraticCurveTo(228, mouthY + 12, 256, mouthY - 8);
+    ctx.quadraticCurveTo(284, mouthY + 12, 310, mouthY - 10);
+    ctx.stroke();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'aquaPop') {
+    // IMG_5146: Thick outlined anime eyes with bright aqua-teal crescent + subtle brows & cute smile
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? cxLeft : cxRight;
+      // Tiny high curved eyebrow
+      ctx.strokeStyle = '#18181b';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 22, eyeY - 84);
+      ctx.quadraticCurveTo(cx, eyeY - 94, cx + 22, eyeY - 84);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY + 6, 52, 54, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fill();
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#14171c';
+      ctx.stroke();
+      ctx.clip();
+
+      // Thick dark navy iris
+      const irisCx = cx - side * 4;
+      ctx.fillStyle = '#141b24';
+      ctx.beginPath();
+      ctx.ellipse(irisCx, eyeY + 10, 40, 44, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bright aqua lower crescent
+      ctx.fillStyle = '#4eaeb0';
+      ctx.beginPath();
+      ctx.arc(irisCx, eyeY + 16, 30, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.fill();
+      ctx.fillStyle = '#141b24';
+      ctx.beginPath();
+      ctx.ellipse(irisCx, eyeY + 10, 22, 21, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Big crisp soft-white top catchlight
+      ctx.fillStyle = '#d1d5db';
+      ctx.beginPath();
+      ctx.ellipse(irisCx - 2, eyeY - 8, 22, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Spiky outer eyelashes
+      ctx.strokeStyle = '#14171c';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      for (const [dx0, dy0, dx1, dy1] of [
+        [34, -34, 48, -46],
+        [45, -16, 62, -20],
+        [49, 4, 68, 8],
+        [40, 32, 54, 44],
+        [24, 46, 30, 58],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * dx0, eyeY + 6 + dy0);
+        ctx.lineTo(cx + side * dx1, eyeY + 6 + dy1);
+        ctx.stroke();
+      }
+    }
+
+    // Dainty small smile + lower lip hint
+    ctx.fillStyle = 'rgba(205, 118, 92, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(256, mouthY + 8, 18, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#14171c';
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(232, mouthY - 4);
+    ctx.quadraticCurveTo(256, mouthY + 12, 280, mouthY - 4);
+    ctx.stroke();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'happyBlush') {
+    // IMG_5147: > < closed happy eyes + hatch blush + wide :D mouth
+    drawHatchBlush(150, 342, -1, 6, 'rgba(220, 108, 148, 0.85)');
+    drawHatchBlush(362, 342, 1, 6, 'rgba(220, 108, 148, 0.85)');
+
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? 156 : 356;
+      // High thin curved eyebrow
+      ctx.strokeStyle = '#18181b';
+      ctx.lineWidth = 5.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 52, 212);
+      ctx.quadraticCurveTo(cx - side * 4, 174, cx + side * 48, 190);
+      ctx.stroke();
+
+      // Chunky curved happy closed eye + outer lashes
+      ctx.fillStyle = '#141416';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 46, eyeY - 12);
+      ctx.quadraticCurveTo(cx + side * 8, eyeY - 56, cx + side * 58, eyeY - 10);
+      ctx.lineTo(cx + side * 74, eyeY - 12);
+      ctx.lineTo(cx + side * 58, eyeY + 2);
+      ctx.lineTo(cx + side * 70, eyeY + 14);
+      ctx.lineTo(cx + side * 42, eyeY + 14);
+      ctx.quadraticCurveTo(cx + side * 6, eyeY - 18, cx - side * 40, eyeY + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wide cheerful :D mouth
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(192, mouthY - 12);
+    ctx.quadraticCurveTo(256, mouthY - 18, 320, mouthY - 12);
+    ctx.quadraticCurveTo(324, mouthY + 62, 256, mouthY + 62);
+    ctx.quadraticCurveTo(188, mouthY + 62, 192, mouthY - 12);
+    ctx.closePath();
+    ctx.fillStyle = '#c86a84';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#993855';
+    ctx.stroke();
+    ctx.clip();
+
+    ctx.fillStyle = '#963552';
+    ctx.beginPath();
+    ctx.ellipse(256, mouthY - 8, 72, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'sleek') {
+    // Sleek 2D anime face with flat heavy upper lashes & confident smirk
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? cxLeft : cxRight;
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 38, eyeY - 46);
+      ctx.lineTo(cx + side * 42, eyeY - 36);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx - 44, eyeY - 8);
+      ctx.lineTo(cx + 44, eyeY - 8);
+      ctx.quadraticCurveTo(cx + 38, eyeY + 24, cx, eyeY + 24);
+      ctx.quadraticCurveTo(cx - 38, eyeY + 24, cx - 44, eyeY - 8);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.clip();
+
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.ellipse(cx + side * 2, eyeY + 4, 22, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx + side * 2 - 7, eyeY + 2, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Thick sleek flat top lid + sharp lashes
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 46, eyeY - 12);
+      ctx.lineTo(cx + side * 56, eyeY - 10);
+      ctx.lineTo(cx + side * 44, eyeY + 2);
+      ctx.lineTo(cx - side * 44, eyeY + 1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      for (const [dx0, dy0, dx1, dy1] of [
+        [46, -8, 62, -16],
+        [42, -2, 58, -4],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * dx0, eyeY + dy0);
+        ctx.lineTo(cx + side * dx1, eyeY + dy1);
+        ctx.stroke();
+      }
+    }
+
+    // Crooked confident grin
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(212, mouthY + 8);
+    ctx.quadraticCurveTo(256, mouthY - 8, 296, mouthY - 4);
+    ctx.quadraticCurveTo(288, mouthY + 20, 212, mouthY + 12);
+    ctx.closePath();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fill();
+    ctx.lineWidth = 5.5;
+    ctx.strokeStyle = '#09090b';
+    ctx.stroke();
+    ctx.restore();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  if (faceStyle === 'baddie') {
+    // IMG_5144: Feathered brows, winged lashes, freckles, plump glossy two-tone lips
+    drawSoftBlush(150, 326, 66, 36, 'rgba(210, 96, 86, 0.24)');
+    drawSoftBlush(362, 326, 66, 36, 'rgba(210, 96, 86, 0.24)');
+
+    // Nose & upper cheek freckles
+    ctx.fillStyle = 'rgba(104, 46, 22, 0.45)';
+    for (const [fx, fy, r] of [
+      [234, 306, 2.2],
+      [248, 314, 2.5],
+      [264, 312, 2.1],
+      [278, 304, 2.4],
+      [220, 322, 2.0],
+      [292, 320, 2.2],
+      [152, 330, 2.0],
+      [168, 336, 1.8],
+      [344, 336, 1.8],
+      [360, 328, 2.0],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(fx, fy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const side of [-1, 1] as const) {
+      const cx = side === -1 ? cxLeft : cxRight;
+
+      // Sculpted feathered brow
+      ctx.save();
+      ctx.fillStyle = '#18100d';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 48, eyeY - 56);
+      ctx.quadraticCurveTo(cx + side * 6, eyeY - 76, cx + side * 58, eyeY - 52);
+      ctx.quadraticCurveTo(cx + side * 4, eyeY - 62, cx - side * 46, eyeY - 46);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Warm brown crease eyeshadow
+      ctx.fillStyle = 'rgba(92, 46, 36, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY - 12, 50, 22, side * -0.1, Math.PI, Math.PI * 2);
+      ctx.fill();
+
+      // Almond sclera + rich brown iris
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 44, eyeY + 4);
+      ctx.quadraticCurveTo(cx, eyeY - 26, cx + side * 48, eyeY - 4);
+      ctx.quadraticCurveTo(cx, eyeY + 26, cx - side * 44, eyeY + 4);
+      ctx.closePath();
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fill();
+      ctx.clip();
+
+      const irisGrad = ctx.createLinearGradient(cx, eyeY - 22, cx, eyeY + 22);
+      irisGrad.addColorStop(0, '#140c0a');
+      irisGrad.addColorStop(0.55, '#3b2219');
+      irisGrad.addColorStop(1, '#714a3b');
+      ctx.fillStyle = irisGrad;
+      ctx.beginPath();
+      ctx.arc(cx, eyeY + 2, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.arc(cx, eyeY + 1, 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx - 5, eyeY - 6, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Sharp winged liner + fanned upper & lower lashes
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.moveTo(cx - side * 46, eyeY + 4);
+      ctx.quadraticCurveTo(cx, eyeY - 28, cx + side * 48, eyeY - 8);
+      ctx.lineTo(cx + side * 74, eyeY - 22);
+      ctx.lineTo(cx + side * 48, eyeY);
+      ctx.quadraticCurveTo(cx, eyeY - 15, cx - side * 44, eyeY + 6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (let i = -3; i <= 4; i++) {
+        const t = i / 4;
+        const bx = cx + side * (t * 38);
+        const by = eyeY - 12 - (1 - t * t) * 8;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx + side * (8 + i * 2), by - 14, bx + side * (16 + i * 3), by - 24);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 2.2;
+      for (let i = -2; i <= 2; i++) {
+        const bx = cx + side * (i * 14);
+        const by = eyeY + 16;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + side * i * 2.5, by + 11);
+        ctx.stroke();
+      }
+    }
+
+    // Plump glossy two-tone lips
+    ctx.save();
+    ctx.fillStyle = '#8b4144';
+    ctx.beginPath();
+    ctx.moveTo(214, mouthY);
+    ctx.quadraticCurveTo(240, mouthY - 22, 256, mouthY - 14);
+    ctx.quadraticCurveTo(272, mouthY - 22, 298, mouthY);
+    ctx.quadraticCurveTo(256, mouthY + 6, 214, mouthY);
+    ctx.fill();
+
+    ctx.fillStyle = '#a45354';
+    ctx.beginPath();
+    ctx.moveTo(216, mouthY);
+    ctx.quadraticCurveTo(256, mouthY + 34, 296, mouthY);
+    ctx.quadraticCurveTo(256, mouthY + 6, 216, mouthY);
+    ctx.fill();
+
+    ctx.strokeStyle = '#2a0d0e';
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(88, 96, 16, 1.1 * Math.PI, 1.9 * Math.PI);
-    ctx.arc(168, 96, 16, 1.1 * Math.PI, 1.9 * Math.PI);
+    ctx.moveTo(208, mouthY);
+    ctx.quadraticCurveTo(240, mouthY + 4, 256, mouthY + 8);
+    ctx.quadraticCurveTo(272, mouthY + 4, 304, mouthY);
     ctx.stroke();
 
-    // Long upper eyelashes
-    ctx.lineWidth = 3;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
     ctx.beginPath();
-    ctx.moveTo(72, 112);
-    ctx.lineTo(66, 106);
-    ctx.moveTo(104, 112);
-    ctx.lineTo(110, 106);
-    ctx.moveTo(152, 112);
-    ctx.lineTo(146, 106);
-    ctx.moveTo(184, 112);
-    ctx.lineTo(190, 106);
+    ctx.ellipse(256, mouthY + 14, 15, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    return createCanvasTex(c, maxAnisotropy);
+  }
+
+  // 'sweet' (Classic Woman) & 'wink' (Classic Wink) — IMG_5142 classic Roblox eyes & lips
+  if (faceStyle === 'wink') {
+    drawSoftBlush(154, 344, 48, 26, 'rgba(244, 114, 182, 0.28)');
+    drawSoftBlush(358, 344, 48, 26, 'rgba(244, 114, 182, 0.28)');
+  }
+
+  for (const side of [-1, 1] as const) {
+    const cx = side === -1 ? cxLeft : cxRight;
+    const isWinking = faceStyle === 'wink' && side === 1;
+
+    // Classic arched Roblox Woman eyebrow
+    ctx.strokeStyle = '#18181b';
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - side * 40, eyeY - 46);
+    ctx.quadraticCurveTo(cx + side * 4, eyeY - 68, cx + side * 44, eyeY - (isWinking ? 52 : 44));
+    ctx.stroke();
+
+    if (isWinking) {
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(cx - 38, eyeY + 4);
+      ctx.quadraticCurveTo(cx - 2, eyeY - 24, cx + 38, eyeY + 6);
+      ctx.stroke();
+
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(cx + 30, eyeY);
+      ctx.lineTo(cx + 48, eyeY - 12);
+      ctx.moveTo(cx + 36, eyeY + 8);
+      ctx.lineTo(cx + 52, eyeY + 4);
+      ctx.stroke();
+      continue;
+    }
+
+    // Crisp almond Roblox Woman eye
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx - side * 44, eyeY + 6);
+    ctx.quadraticCurveTo(cx, eyeY - 36, cx + side * 46, eyeY - 2);
+    ctx.quadraticCurveTo(cx, eyeY + 34, cx - side * 44, eyeY + 6);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#0f172a';
+    ctx.stroke();
+    ctx.clip();
+
+    // Rich dark pupil/iris with crisp white catchlight
+    ctx.fillStyle = '#1e1b18';
+    ctx.beginPath();
+    ctx.arc(cx, eyeY + 2, 23, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#09090b';
+    ctx.beginPath();
+    ctx.arc(cx, eyeY + 2, 12, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx - 8, eyeY - 7, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp upper lash line + outer wing
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 8.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - side * 44, eyeY + 4);
+    ctx.quadraticCurveTo(cx, eyeY - 36, cx + side * 52, eyeY - 6);
     ctx.stroke();
   }
 
-  // Crisp eyes + specular catchlights
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  ctx.ellipse(88, 116, isWoman ? 10.5 : 12, isWoman ? 16 : 18, 0, 0, Math.PI * 2);
-  ctx.ellipse(168, 116, isWoman ? 10.5 : 12, isWoman ? 16 : 18, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(84, 110, isWoman ? 4.5 : 4.2, 0, Math.PI * 2);
-  ctx.arc(164, 110, isWoman ? 4.5 : 4.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (isWoman) {
-    // Gentle pink tinted lips
-    ctx.fillStyle = '#f43f5e';
+  if (faceStyle === 'wink') {
+    // Cheeky smirk + soft rosy tint
+    ctx.fillStyle = 'rgba(225, 29, 72, 0.42)';
     ctx.beginPath();
-    ctx.ellipse(128, 142, 16, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(256, mouthY + 6, 26, 9, -0.08, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#fda4af';
-    ctx.beginPath();
-    ctx.ellipse(128, 140, 12, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    // Friendly smile
+
     ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 7;
+    ctx.lineWidth = 6.5;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(128, 134, 34, 0.24 * Math.PI, 0.76 * Math.PI);
+    ctx.moveTo(218, mouthY + 4);
+    ctx.quadraticCurveTo(258, mouthY + 18, 294, mouthY - 8);
+    ctx.stroke();
+  } else {
+    // Classic Roblox Woman coral-peach lips + dark smile curve
+    ctx.fillStyle = '#e07a72';
+    ctx.beginPath();
+    ctx.moveTo(218, mouthY);
+    ctx.quadraticCurveTo(240, mouthY - 14, 256, mouthY - 8);
+    ctx.quadraticCurveTo(272, mouthY - 14, 294, mouthY);
+    ctx.quadraticCurveTo(256, mouthY + 24, 218, mouthY);
+    ctx.fill();
+
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(212, mouthY - 2);
+    ctx.quadraticCurveTo(256, mouthY + 12, 300, mouthY - 2);
     ctx.stroke();
   }
 
@@ -1331,41 +3101,325 @@ export function buildMelonRindTexture(
 }
 
 export function buildCucumberTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const W = 512;
+  const H = 512;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+
+  // Vertical gradient from blossom tip (y=0, v=1) down to stem root (y=H, v=0)
+  const vGrad = ctx.createLinearGradient(0, 0, 0, H);
+  vGrad.addColorStop(0, '#41a14a');
+  vGrad.addColorStop(0.16, '#2d8437');
+  vGrad.addColorStop(0.45, '#25702f');
+  vGrad.addColorStop(0.85, '#1d5b24');
+  vGrad.addColorStop(1, '#14441a');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Seamless longitudinal botanical cucumber ribs (wrap cleanly at u=0 and u=1)
+  const ribCount = 10;
+  for (let x = 0; x < W; x += 2) {
+    const u = x / W;
+    const primary = Math.sin(u * Math.PI * 2 * ribCount);
+    const secondary = Math.sin(u * Math.PI * 2 * (ribCount * 2) + 0.8) * 0.4;
+    const wave = primary + secondary;
+    if (wave > 0.15) {
+      ctx.fillStyle = `rgba(167, 243, 208, ${Math.min(0.22, wave * 0.13)})`;
+      ctx.fillRect(x, 0, 2, H);
+    } else if (wave < -0.15) {
+      ctx.fillStyle = `rgba(6, 36, 12, ${Math.min(0.28, -wave * 0.18)})`;
+      ctx.fillRect(x, 0, 2, H);
+    }
+  }
+
+  // Subtle organic mottled bands and faint tip blossom gradient at y=0..120
+  const tipTint = ctx.createLinearGradient(0, 0, 0, 128);
+  tipTint.addColorStop(0, 'rgba(190, 242, 100, 0.24)');
+  tipTint.addColorStop(0.55, 'rgba(134, 239, 172, 0.10)');
+  tipTint.addColorStop(1, 'rgba(134, 239, 172, 0)');
+  ctx.fillStyle = tipTint;
+  ctx.fillRect(0, 0, W, 128);
+
+  // Subtle neck constriction shadow band around coronal swell (v ~ 0.65 -> y ~ 179)
+  const neckShade = ctx.createLinearGradient(0, 152, 0, 204);
+  neckShade.addColorStop(0, 'rgba(5, 32, 10, 0)');
+  neckShade.addColorStop(0.5, 'rgba(5, 32, 10, 0.22)');
+  neckShade.addColorStop(1, 'rgba(5, 32, 10, 0)');
+  ctx.fillStyle = neckShade;
+  ctx.fillRect(0, 152, W, 52);
+
+  // Organic fine vertical striations
+  for (let i = 0; i < 160; i++) {
+    const sx = ((i * 89 + 17) % W);
+    const sy = ((i * 151) % (H - 40)) + 16;
+    const sh = 18 + (i % 5) * 14;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(187, 247, 208, 0.09)' : 'rgba(8, 42, 14, 0.12)';
+    ctx.fillRect(sx, sy, 2, sh);
+  }
+
+  // Deterministic raised cucumber tubercles/bumps with soft shadow + pale highlight
+  for (let i = 0; i < 240; i++) {
+    const sx = ((i * 131 + 29) % (W - 12)) + 6;
+    const sy = ((i * 227 + 19) % (H - 24)) + 12;
+    const r = 2.0 + (i % 4) * 0.9;
+    ctx.fillStyle = 'rgba(6, 36, 12, 0.36)';
+    ctx.beginPath();
+    ctx.arc(sx, sy + 1.8, r * 1.12, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(167, 243, 208, 0.38)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, r * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(236, 253, 245, 0.45)';
+    ctx.beginPath();
+    ctx.arc(sx - r * 0.18, sy - r * 0.22, r * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle blossom-end scar dot at the tip apex (y=0..18)
+  ctx.fillStyle = 'rgba(20, 62, 24, 0.45)';
+  ctx.fillRect(0, 0, W, 14);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function buildCucumberSkinTexture(
+  skinTone: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const W = 512;
+  const H = 512;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+
+  const base = new THREE.Color(skinTone || '#935d3b');
+  const hsl = { h: 0, s: 0, l: 0 };
+  base.getHSL(hsl);
+
+  const shadowCol = new THREE.Color().setHSL(
+    hsl.h,
+    Math.min(1, hsl.s * 1.12 + 0.04),
+    Math.max(0.08, hsl.l * 0.76)
+  );
+  const tipCol = new THREE.Color().setHSL(
+    (hsl.h + 0.97) % 1,
+    Math.min(1, hsl.s * 1.18 + 0.08),
+    Math.max(0.14, hsl.l * 0.92)
+  );
+  const highlightCol = new THREE.Color().setHSL(
+    hsl.h,
+    Math.max(0.12, hsl.s * 0.88),
+    Math.min(0.92, hsl.l * 1.14 + 0.04)
+  );
+
+  // Base vertical tonal gradient (subtle flush toward swollen tip y=0..130)
+  const vGrad = ctx.createLinearGradient(0, 0, 0, H);
+  vGrad.addColorStop(0, `#${tipCol.getHexString()}`);
+  vGrad.addColorStop(0.24, `#${tipCol.getHexString()}`);
+  vGrad.addColorStop(0.42, `#${base.getHexString()}`);
+  vGrad.addColorStop(0.86, `#${base.getHexString()}`);
+  vGrad.addColorStop(1, `#${shadowCol.getHexString()}`);
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle coronal ridge highlight & neck groove shadow around t=0.80 / t=0.65 (y ~ 102 / 179)
+  const rimGrad = ctx.createLinearGradient(0, 70, 0, 196);
+  rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  rimGrad.addColorStop(0.28, `rgba(${Math.round(highlightCol.r * 255)}, ${Math.round(highlightCol.g * 255)}, ${Math.round(highlightCol.b * 255)}, 0.22)`);
+  rimGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
+  rimGrad.addColorStop(0.82, `rgba(${Math.round(shadowCol.r * 255)}, ${Math.round(shadowCol.g * 255)}, ${Math.round(shadowCol.b * 255)}, 0.34)`);
+  rimGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(0, 70, W, 126);
+
+  // Subtle seamless longitudinal contour & delicate organic shaft ridges
+  const sr = Math.round(shadowCol.r * 255);
+  const sg = Math.round(shadowCol.g * 255);
+  const sb = Math.round(shadowCol.b * 255);
+  const hr = Math.round(highlightCol.r * 255);
+  const hg = Math.round(highlightCol.g * 255);
+  const hb = Math.round(highlightCol.b * 255);
+
+  for (let i = 0; i < 6; i++) {
+    const startX = (i / 6) * W;
+    ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${i % 2 === 0 ? 0.14 : 0.09})`;
+    ctx.lineWidth = i % 2 === 0 ? 3.2 : 2.0;
+    ctx.beginPath();
+    for (let y = 165; y <= H - 10; y += 12) {
+      const wobble = Math.sin(y * 0.045 + i * 1.9) * 9;
+      const px = (startX + wobble + W) % W;
+      if (y === 165) ctx.moveTo(px, y);
+      else ctx.lineTo(px, y);
+    }
+    ctx.stroke();
+  }
+
+  // Fine organic skin pore micro-texture & subtle tonal flecks
+  for (let i = 0; i < 320; i++) {
+    const px = ((i * 173 + 41) % W);
+    const py = ((i * 251 + 13) % H);
+    const rad = 1.1 + (i % 3) * 0.65;
+    ctx.fillStyle =
+      i % 3 === 0
+        ? `rgba(${hr}, ${hg}, ${hb}, 0.09)`
+        : `rgba(${sr}, ${sg}, ${sb}, 0.10)`;
+    ctx.beginPath();
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function buildCucumberBumpTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const W = 512;
+  const H = 512;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle longitudinal ribbing height
+  for (let x = 0; x < W; x += 2) {
+    const u = x / W;
+    const rib = Math.sin(u * Math.PI * 2 * 10) * 16 + Math.sin(u * Math.PI * 2 * 4 + 0.5) * 10;
+    const v = Math.max(85, Math.min(175, Math.round(128 + rib)));
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(x, 0, 2, H);
+  }
+
+  // Coronal rim ridge & neck groove height around t=0.81 / t=0.65
+  const rimBump = ctx.createLinearGradient(0, 72, 0, 200);
+  rimBump.addColorStop(0, 'rgba(200,200,200,0.16)');
+  rimBump.addColorStop(0.28, 'rgba(235,235,235,0.42)');
+  rimBump.addColorStop(0.54, 'rgba(128,128,128,0)');
+  rimBump.addColorStop(0.78, 'rgba(42,42,42,0.45)');
+  rimBump.addColorStop(1, 'rgba(128,128,128,0)');
+  ctx.fillStyle = rimBump;
+  ctx.fillRect(0, 72, W, 128);
+
+  // Tactile organic micro-bumps along shaft
+  for (let i = 0; i < 240; i++) {
+    const sx = ((i * 131 + 29) % (W - 12)) + 6;
+    const sy = ((i * 227 + 19) % (H - 24)) + 12;
+    const r = 2.0 + (i % 4) * 0.9;
+    ctx.fillStyle = 'rgba(225, 225, 225, 0.32)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function buildBulgeFabricTexture(
+  config: StudioConfig,
+  pantsTex: THREE.CanvasTexture,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext('2d')!;
+  const baseCol = config.bottomBgColor || '#18181b';
+  const dark = isDarkColor(baseCol);
 
-  const grad = ctx.createLinearGradient(0, 0, 256, 0);
-  grad.addColorStop(0, '#1e5b27');
-  grad.addColorStop(0.5, '#2f7f38');
-  grad.addColorStop(1, '#1a4f21');
-  ctx.fillStyle = grad;
+  if (config.bottomPreset === 'lacePanties' || config.bottomPreset === 'garterBriefs') {
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, 0, 256, 256);
+    const laceCol = dark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.58)';
+    drawFishnetGrid(ctx, 0, 0, 256, 256, laceCol, 14, 1.5);
+    drawScallopLaceEdge(ctx, 0, 256, 18, 6, laceCol, false);
+    drawSatinBow(ctx, 128, 30, 14, dark ? '#f472b6' : '#ffffff');
+  } else if (
+    config.bottomPreset === 'pleatedSkirt' ||
+    config.bottomPreset === 'tennisSkirt' ||
+    config.bottomPreset === 'tulleSkirt'
+  ) {
+    // Match under-skirt bloomers / skirt shade
+    const bloomerCol = config.bottomPreset === 'tennisSkirt' ? baseCol : '#18181b';
+    ctx.fillStyle = bloomerCol;
+    ctx.fillRect(0, 0, 256, 256);
+    drawWovenNoise(ctx, 256, 256, 0.04);
+  } else if (config.bottomPreset === 'dolphinShorts') {
+    const trimCol = dark ? '#ffffff' : '#0f172a';
+    ctx.fillStyle = baseCol;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(0, 0, 256, 22);
+    ctx.strokeStyle = trimCol;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(28, 18);
+    ctx.quadraticCurveTo(36, 178, 128, 224);
+    ctx.moveTo(228, 18);
+    ctx.quadraticCurveTo(220, 178, 128, 224);
+    ctx.stroke();
+    drawWovenNoise(ctx, 256, 256, 0.035);
+  } else {
+    const pantsCanvas = pantsTex.image as HTMLCanvasElement;
+    // Sample upper pelvic fabric band from active bottoms (below waistband, above leg graphics/socks)
+    const srcY = config.bottomPreset === 'roblox' ? 16 : 22;
+    const srcH = Math.min(44, Math.max(16, pantsCanvas.height - srcY));
+    ctx.drawImage(pantsCanvas, 20, srcY, Math.max(32, pantsCanvas.width - 40), srcH, 0, 0, 256, 256);
+    drawWovenNoise(ctx, 256, 256, 0.035);
+  }
+
+  // Soft fabric drape highlight & realistic tailored center fly seam
+  const drape = ctx.createRadialGradient(128, 122, 16, 128, 128, 128);
+  drape.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
+  drape.addColorStop(0.65, 'rgba(255, 255, 255, 0.02)');
+  drape.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+  ctx.fillStyle = drape;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle longitudinal cucumber ribs
-  for (let i = 0; i < 10; i++) {
-    const x = (i / 10) * 256;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(134, 239, 172, 0.14)' : 'rgba(10, 40, 16, 0.22)';
-    ctx.fillRect(x, 0, 10, 256);
+  if (config.bottomPreset === 'momJeans' || config.bottomPreset === 'pants') {
+    ctx.strokeStyle = config.bottomPreset === 'momJeans' ? '#fbbf24' : 'rgba(15,23,42,0.38)';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash(config.bottomPreset === 'momJeans' ? [6, 4] : []);
+    ctx.beginPath();
+    ctx.moveTo(128, 10);
+    ctx.lineTo(128, 124);
+    ctx.quadraticCurveTo(128, 148, 104, 158);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (config.bottomPreset !== 'lacePanties' && config.bottomPreset !== 'garterBriefs') {
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(128, 18);
+    ctx.lineTo(128, 134);
+    ctx.stroke();
   }
 
-  // Deterministic cucumber bumps/speckles
-  for (let i = 0; i < 95; i++) {
-    const sx = ((i * 73) % 244) + 6;
-    const sy = ((i * 137) % 244) + 6;
-    const r = (i % 3) + 1.5;
-    ctx.fillStyle = 'rgba(10, 42, 16, 0.36)';
-    ctx.beginPath();
-    ctx.arc(sx, sy + 1, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(167, 243, 208, 0.42)';
-    ctx.beginPath();
-    ctx.arc(sx, sy, r * 0.78, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  return createCanvasTex(c, maxAnisotropy, false);
+  return createCanvasTex(c, maxAnisotropy, true);
 }
 
 export function createAvatarTextureBundle(
@@ -1374,8 +3428,17 @@ export function createAvatarTextureBundle(
   maxAnisotropy: number,
   robloxImages: RobloxImageCache = {}
 ): AvatarTextureBundle {
-  const atlasCanvas = buildShirtAtlasCanvas(config, loadedImage, robloxImages);
   const uv = ROBLOX_SHIRT_UV;
+  const torsoSkin = config.robloxAvatar?.bodyColors.torsoColor ?? config.skinTone;
+  const leftArmSkin = config.robloxAvatar?.bodyColors.leftArmColor ?? config.skinTone;
+  const rightArmSkin = config.robloxAvatar?.bodyColors.rightArmColor ?? config.skinTone;
+  const leftLegSkin = config.robloxAvatar?.bodyColors.leftLegColor ?? config.skinTone;
+  const rightLegSkin = config.robloxAvatar?.bodyColors.rightLegColor ?? config.skinTone;
+
+  // Base Top atlas (transparent RGBA background so bare skin & cleavage underneath are real 3D skin)
+  const atlasCanvas = buildShirtAtlasCanvas(config, loadedImage, robloxImages, {
+    transparentSkin: true,
+  });
   const torsoFrontCanvas = cropUvCanvas(atlasCanvas, uv.torsoFront, 512, 512);
   const torsoBackCanvas = cropUvCanvas(atlasCanvas, uv.torsoBack, 512, 512);
   const torsoLeftCanvas = cropUvCanvas(atlasCanvas, uv.torsoLeft, 256, 512);
@@ -1405,69 +3468,42 @@ export function createAvatarTextureBundle(
   const rightSleeveTex = createCanvasTex(rightSleeveCanvas, maxAnisotropy, true);
   const sleeveTopTex = createCanvasTex(sleeveTopCanvas, maxAnisotropy, true);
   const rightSleeveTopTex = createCanvasTex(rightSleeveTopCanvas, maxAnisotropy, true);
-  const pantsTex = buildPantsTexture(
-    config.bottomPreset,
-    config.skinTone,
-    config.bottomBgColor,
-    maxAnisotropy,
-    config,
-    robloxImages,
-    'left'
-  );
-  const rightPantsTex = buildPantsTexture(
-    config.bottomPreset,
-    config.skinTone,
-    config.bottomBgColor,
-    maxAnisotropy,
-    config,
-    robloxImages,
-    'right'
-  );
 
-  // Build R15 composite body textures matching Roblox official Woman/Man UV layout
-  const r15TorsoCanvas = document.createElement('canvas');
-  r15TorsoCanvas.width = 512;
-  r15TorsoCanvas.height = 512;
-  const r15TCtx = r15TorsoCanvas.getContext('2d')!;
-  const torsoSkin = config.robloxAvatar?.bodyColors.torsoColor ?? config.skinTone;
-  r15TCtx.fillStyle = torsoSkin;
-  r15TCtx.fillRect(0, 0, 512, 512);
-
-  // Horizontal columns: Front [0..171], Left [171..256], Back [256..427], Right [427..512]
-  // Vertical body band: V=0.26..0.73 -> y=138..379 (h=241)
-  r15TCtx.drawImage(torsoFrontCanvas, 0, 138, 171, 241);
-  r15TCtx.drawImage(torsoLeftCanvas, 171, 138, 85, 241);
-  r15TCtx.drawImage(torsoBackCanvas, 256, 138, 171, 241);
-  r15TCtx.drawImage(torsoRightCanvas, 427, 138, 85, 241);
-
-  // UpperTorso top shoulder/collar cap (V=0.73..1.00 -> y=0..138)
-  r15TCtx.drawImage(torsoTopCanvas, 0, 0, 171, 138);
-  r15TCtx.drawImage(torsoLeftCanvas, 0, 0, torsoLeftCanvas.width, 16, 171, 0, 85, 138);
-  r15TCtx.drawImage(torsoBackCanvas, 0, 0, torsoBackCanvas.width, 16, 256, 0, 171, 138);
-  r15TCtx.drawImage(torsoRightCanvas, 0, 0, torsoRightCanvas.width, 16, 427, 0, 85, 138);
-
-  // LowerTorso pelvis/bottom cap (V=0.00..0.26 -> y=379..512): match pants top waistband
-  const pantsCanvasImg = pantsTex.image as HTMLCanvasElement;
-  r15TCtx.drawImage(pantsCanvasImg, 0, 0, pantsCanvasImg.width, 28, 0, 379, 512, 133);
+  // Outerwear RGBA textures (when stacked outerwearPreset !== 'none')
+  const hasOuterwear = config.outerwearPreset && config.outerwearPreset !== 'none';
+  let outerFrontTex: THREE.CanvasTexture | null = null;
+  let outerBackTex: THREE.CanvasTexture | null = null;
+  let outerSideLeftTex: THREE.CanvasTexture | null = null;
+  let outerSideRightTex: THREE.CanvasTexture | null = null;
+  let outerTopTex: THREE.CanvasTexture | null = null;
+  let outerSleeveTex: THREE.CanvasTexture | null = null;
+  let outerRightSleeveTex: THREE.CanvasTexture | null = null;
+  let outerSleeveTopTex: THREE.CanvasTexture | null = null;
+  let outerRightSleeveTopTex: THREE.CanvasTexture | null = null;
+  let r15OuterTorsoTex: THREE.CanvasTexture | null = null;
+  let r15OuterLeftArmTex: THREE.CanvasTexture | null = null;
+  let r15OuterRightArmTex: THREE.CanvasTexture | null = null;
 
   const buildR15LimbCanvas = (
     stripCanvas: HTMLCanvasElement,
     bottomFillColor: string | null,
-    sampleBottomStrip: boolean
+    sampleBottomStrip: boolean,
+    transparentBg = false
   ) => {
     const lc = document.createElement('canvas');
     lc.width = 512;
     lc.height = 512;
     const lctx = lc.getContext('2d')!;
-    lctx.fillStyle = bottomFillColor ?? torsoSkin;
-    lctx.fillRect(0, 0, 512, 512);
+    if (transparentBg) {
+      lctx.clearRect(0, 0, 512, 512);
+    } else {
+      lctx.fillStyle = bottomFillColor ?? torsoSkin;
+      lctx.fillRect(0, 0, 512, 512);
+    }
     for (let col = 0; col < 4; col++) {
       const dx = col * 128;
-      // Top cap (V=0.89..1.00 -> y=0..56)
       lctx.drawImage(stripCanvas, 0, 0, stripCanvas.width, 14, dx, 0, 128, 56);
-      // Upper + Lower limb (V=0.25..0.89 -> y=56..384)
       lctx.drawImage(stripCanvas, 0, 0, stripCanvas.width, stripCanvas.height, dx, 56, 128, 328);
-      // Hand/Foot zone (V=0.00..0.25 -> y=384..512)
       if (sampleBottomStrip) {
         const sh = Math.max(8, Math.round(stripCanvas.height * 0.16));
         lctx.drawImage(
@@ -1481,7 +3517,7 @@ export function createAvatarTextureBundle(
           128,
           128
         );
-      } else if (bottomFillColor) {
+      } else if (!transparentBg && bottomFillColor) {
         lctx.fillStyle = bottomFillColor;
         lctx.fillRect(dx, 384, 128, 128);
       }
@@ -1489,27 +3525,223 @@ export function createAvatarTextureBundle(
     return lc;
   };
 
-  const leftArmSkinColor = config.robloxAvatar?.bodyColors.leftArmColor ?? config.skinTone;
-  const rightArmSkinColor = config.robloxAvatar?.bodyColors.rightArmColor ?? config.skinTone;
+  const buildR15TorsoLayerCanvas = (
+    frontC: HTMLCanvasElement,
+    leftC: HTMLCanvasElement,
+    backC: HTMLCanvasElement,
+    rightC: HTMLCanvasElement,
+    topC: HTMLCanvasElement,
+    pelvisBandSource: HTMLCanvasElement | null,
+    transparentBg: boolean
+  ) => {
+    const tc = document.createElement('canvas');
+    tc.width = 512;
+    tc.height = 512;
+    const tctx = tc.getContext('2d')!;
+    if (transparentBg) tctx.clearRect(0, 0, 512, 512);
+    else {
+      tctx.fillStyle = torsoSkin;
+      tctx.fillRect(0, 0, 512, 512);
+    }
 
-  const r15TorsoTex = createCanvasTex(r15TorsoCanvas, maxAnisotropy, true);
-  const r15LeftArmTex = createCanvasTex(
-    buildR15LimbCanvas(sleeveCanvas, leftArmSkinColor, false),
+    tctx.drawImage(frontC, 0, 138, 171, 241);
+    tctx.drawImage(leftC, 171, 138, 85, 241);
+    tctx.drawImage(backC, 256, 138, 171, 241);
+    tctx.drawImage(rightC, 427, 138, 85, 241);
+
+    tctx.drawImage(topC, 0, 0, 171, 138);
+    tctx.drawImage(leftC, 0, 0, leftC.width, 16, 171, 0, 85, 138);
+    tctx.drawImage(backC, 0, 0, backC.width, 16, 256, 0, 171, 138);
+    tctx.drawImage(rightC, 0, 0, rightC.width, 16, 427, 0, 85, 138);
+
+    if (pelvisBandSource) {
+      tctx.drawImage(pelvisBandSource, 0, 0, pelvisBandSource.width, 28, 0, 379, 512, 133);
+    }
+    return tc;
+  };
+
+  if (hasOuterwear) {
+    const outerAtlas = buildShirtAtlasCanvas(config, loadedImage, robloxImages, {
+      transparentSkin: true,
+      overridePreset: config.outerwearPreset as OuterwearPresetId as ShirtPresetId,
+      overrideBgColor: config.outerwearBgColor,
+      openFrontCutout: true,
+    });
+    const oFrontC = cropUvCanvas(outerAtlas, uv.torsoFront, 512, 512);
+    const oBackC = cropUvCanvas(outerAtlas, uv.torsoBack, 512, 512);
+    const oLeftC = cropUvCanvas(outerAtlas, uv.torsoLeft, 256, 512);
+    const oRightC = cropUvCanvas(outerAtlas, uv.torsoRight, 256, 512);
+    const oTopC = cropUvCanvas(outerAtlas, uv.torsoTop, 512, 256);
+    const oSleeveC = cropUvCanvas(outerAtlas, uv.leftArmFront, 256, 512);
+    const oRightSleeveC = cropUvCanvas(outerAtlas, uv.rightArmFront, 256, 512);
+    const oSleeveTopC = cropUvCanvas(
+      outerAtlas,
+      { x: uv.leftArmFront.x, y: uv.leftArmFront.y, w: uv.leftArmFront.w, h: 16 },
+      128,
+      128
+    );
+    const oRightSleeveTopC = cropUvCanvas(
+      outerAtlas,
+      { x: uv.rightArmFront.x, y: uv.rightArmFront.y, w: uv.rightArmFront.w, h: 16 },
+      128,
+      128
+    );
+
+    outerFrontTex = createCanvasTex(oFrontC, maxAnisotropy, true);
+    outerBackTex = createCanvasTex(oBackC, maxAnisotropy, true);
+    outerSideLeftTex = createCanvasTex(oLeftC, maxAnisotropy, true);
+    outerSideRightTex = createCanvasTex(oRightC, maxAnisotropy, true);
+    outerTopTex = createCanvasTex(oTopC, maxAnisotropy, true);
+    outerSleeveTex = createCanvasTex(oSleeveC, maxAnisotropy, true);
+    outerRightSleeveTex = createCanvasTex(oRightSleeveC, maxAnisotropy, true);
+    outerSleeveTopTex = createCanvasTex(oSleeveTopC, maxAnisotropy, true);
+    outerRightSleeveTopTex = createCanvasTex(oRightSleeveTopC, maxAnisotropy, true);
+
+    r15OuterTorsoTex = createCanvasTex(
+      buildR15TorsoLayerCanvas(oFrontC, oLeftC, oBackC, oRightC, oTopC, null, true),
+      maxAnisotropy,
+      true
+    );
+    r15OuterLeftArmTex = createCanvasTex(
+      buildR15LimbCanvas(oSleeveC, null, false, true),
+      maxAnisotropy,
+      true
+    );
+    r15OuterRightArmTex = createCanvasTex(
+      buildR15LimbCanvas(oRightSleeveC, null, false, true),
+      maxAnisotropy,
+      true
+    );
+  }
+
+  // Bottoms RGBA textures (transparent wherever lower leg/thigh is bare)
+  const pantsTex = buildPantsTexture(
+    config.bottomPreset,
+    config.skinTone,
+    config.bottomBgColor,
+    maxAnisotropy,
+    config,
+    robloxImages,
+    'left',
+    true
+  );
+  const rightPantsTex = buildPantsTexture(
+    config.bottomPreset,
+    config.skinTone,
+    config.bottomBgColor,
+    maxAnisotropy,
+    config,
+    robloxImages,
+    'right',
+    true
+  );
+
+  // Legwear RGBA textures (socks/fishnets/stockings/leg warmers)
+  const legwearLeftCanvas = buildLegwearLayerCanvas(
+    config.legwear,
+    config.legwearColor,
+    config.bottomPreset
+  );
+  const legwearRightCanvas = buildLegwearLayerCanvas(
+    config.legwear,
+    config.legwearColor,
+    config.bottomPreset
+  );
+  const legwearLeftTex = createCanvasTex(legwearLeftCanvas, maxAnisotropy, true);
+  const legwearRightTex = createCanvasTex(legwearRightCanvas, maxAnisotropy, true);
+
+  // Bare Skin underbody textures (clean skin + subtle navel + body shading)
+  const makeSolidSkinTex = (hex: string, withNavel = false) => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = hex;
+    ctx.fillRect(0, 0, 256, 256);
+    if (withNavel) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(128, 210, 3.5, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return createCanvasTex(c, maxAnisotropy, true);
+  };
+  const skinTorsoFrontTex = makeSolidSkinTex(torsoSkin, true);
+  const skinTorsoBackTex = makeSolidSkinTex(torsoSkin, false);
+  const skinLeftArmTex = makeSolidSkinTex(leftArmSkin, false);
+  const skinRightArmTex = makeSolidSkinTex(rightArmSkin, false);
+  const skinLeftLegTex = makeSolidSkinTex(leftLegSkin, false);
+  const skinRightLegTex = makeSolidSkinTex(rightLegSkin, false);
+
+  // R15 Bare Skin textures (so inner R15 avatar body is clean skin beneath physical 3D clothing shells)
+  const r15SkinTorsoC = document.createElement('canvas');
+  r15SkinTorsoC.width = 512;
+  r15SkinTorsoC.height = 512;
+  const r15SkinCtx = r15SkinTorsoC.getContext('2d')!;
+  r15SkinCtx.fillStyle = torsoSkin;
+  r15SkinCtx.fillRect(0, 0, 512, 512);
+  r15SkinCtx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+  r15SkinCtx.beginPath();
+  r15SkinCtx.ellipse(85.5, 336, 3.2, 5.0, 0, 0, Math.PI * 2);
+  r15SkinCtx.fill();
+
+  const r15TorsoTex = createCanvasTex(r15SkinTorsoC, maxAnisotropy, true);
+  const r15LeftArmTex = makeSolidSkinTex(leftArmSkin, false);
+  const r15RightArmTex = makeSolidSkinTex(rightArmSkin, false);
+  const r15LeftLegTex = makeSolidSkinTex(leftLegSkin, false);
+  const r15RightLegTex = makeSolidSkinTex(rightLegSkin, false);
+
+  // R15 Transparent Cloth Layer textures
+  const r15TopTorsoTex = createCanvasTex(
+    buildR15TorsoLayerCanvas(
+      torsoFrontCanvas,
+      torsoLeftCanvas,
+      torsoBackCanvas,
+      torsoRightCanvas,
+      torsoTopCanvas,
+      null,
+      true
+    ),
     maxAnisotropy,
     true
   );
-  const r15RightArmTex = createCanvasTex(
-    buildR15LimbCanvas(rightSleeveCanvas, rightArmSkinColor, false),
+  const r15TopLeftArmTex = createCanvasTex(
+    buildR15LimbCanvas(sleeveCanvas, null, false, true),
     maxAnisotropy,
     true
   );
-  const r15LeftLegTex = createCanvasTex(
-    buildR15LimbCanvas(pantsCanvasImg, null, true),
+  const r15TopRightArmTex = createCanvasTex(
+    buildR15LimbCanvas(rightSleeveCanvas, null, false, true),
     maxAnisotropy,
     true
   );
-  const r15RightLegTex = createCanvasTex(
-    buildR15LimbCanvas(rightPantsTex.image as HTMLCanvasElement, null, true),
+
+  const pantsCanvasImg = pantsTex.image as HTMLCanvasElement;
+  const r15PelvisCanvas = document.createElement('canvas');
+  r15PelvisCanvas.width = 512;
+  r15PelvisCanvas.height = 512;
+  const pCtx = r15PelvisCanvas.getContext('2d')!;
+  pCtx.clearRect(0, 0, 512, 512);
+  pCtx.drawImage(pantsCanvasImg, 0, 0, pantsCanvasImg.width, 32, 0, 379, 512, 133);
+  const r15BottomsPelvisTex = createCanvasTex(r15PelvisCanvas, maxAnisotropy, true);
+
+  const r15BottomsLeftLegTex = createCanvasTex(
+    buildR15LimbCanvas(pantsCanvasImg, null, true, true),
+    maxAnisotropy,
+    true
+  );
+  const r15BottomsRightLegTex = createCanvasTex(
+    buildR15LimbCanvas(rightPantsTex.image as HTMLCanvasElement, null, true, true),
+    maxAnisotropy,
+    true
+  );
+  const r15LegwearLeftLegTex = createCanvasTex(
+    buildR15LimbCanvas(legwearLeftCanvas, null, true, true),
+    maxAnisotropy,
+    true
+  );
+  const r15LegwearRightLegTex = createCanvasTex(
+    buildR15LimbCanvas(legwearRightCanvas, null, true, true),
     maxAnisotropy,
     true
   );
@@ -1523,6 +3755,9 @@ export function createAvatarTextureBundle(
   );
   const melonRindTex = buildMelonRindTexture(config.melonTint, config.addStripes, maxAnisotropy);
   const cucumberTex = buildCucumberTexture(maxAnisotropy);
+  const cucumberSkinTex = buildCucumberSkinTexture(config.skinTone, maxAnisotropy);
+  const cucumberBumpTex = buildCucumberBumpTexture(maxAnisotropy);
+  const bulgeFabricTex = buildBulgeFabricTexture(config, pantsTex, maxAnisotropy);
 
   return {
     atlasCanvas,
@@ -1536,16 +3771,47 @@ export function createAvatarTextureBundle(
     rightSleeveTex,
     sleeveTopTex,
     rightSleeveTopTex,
+    outerFrontTex,
+    outerBackTex,
+    outerSideLeftTex,
+    outerSideRightTex,
+    outerTopTex,
+    outerSleeveTex,
+    outerRightSleeveTex,
+    outerSleeveTopTex,
+    outerRightSleeveTopTex,
     pantsTex,
     rightPantsTex,
+    legwearLeftTex,
+    legwearRightTex,
+    skinTorsoFrontTex,
+    skinTorsoBackTex,
+    skinLeftArmTex,
+    skinRightArmTex,
+    skinLeftLegTex,
+    skinRightLegTex,
     r15TorsoTex,
     r15LeftArmTex,
     r15RightArmTex,
     r15LeftLegTex,
     r15RightLegTex,
+    r15TopTorsoTex,
+    r15TopLeftArmTex,
+    r15TopRightArmTex,
+    r15OuterTorsoTex,
+    r15OuterLeftArmTex,
+    r15OuterRightArmTex,
+    r15BottomsPelvisTex,
+    r15BottomsLeftLegTex,
+    r15BottomsRightLegTex,
+    r15LegwearLeftLegTex,
+    r15LegwearRightLegTex,
     faceTex,
     melonRindTex,
     cucumberTex,
+    cucumberSkinTex,
+    cucumberBumpTex,
+    bulgeFabricTex,
     dispose: () => {
       torsoFrontTex.dispose();
       torsoBackTex.dispose();
@@ -1556,16 +3822,47 @@ export function createAvatarTextureBundle(
       rightSleeveTex.dispose();
       sleeveTopTex.dispose();
       rightSleeveTopTex.dispose();
+      outerFrontTex?.dispose();
+      outerBackTex?.dispose();
+      outerSideLeftTex?.dispose();
+      outerSideRightTex?.dispose();
+      outerTopTex?.dispose();
+      outerSleeveTex?.dispose();
+      outerRightSleeveTex?.dispose();
+      outerSleeveTopTex?.dispose();
+      outerRightSleeveTopTex?.dispose();
       pantsTex.dispose();
       rightPantsTex.dispose();
+      legwearLeftTex.dispose();
+      legwearRightTex.dispose();
+      skinTorsoFrontTex.dispose();
+      skinTorsoBackTex.dispose();
+      skinLeftArmTex.dispose();
+      skinRightArmTex.dispose();
+      skinLeftLegTex.dispose();
+      skinRightLegTex.dispose();
       r15TorsoTex.dispose();
       r15LeftArmTex.dispose();
       r15RightArmTex.dispose();
       r15LeftLegTex.dispose();
       r15RightLegTex.dispose();
+      r15TopTorsoTex.dispose();
+      r15TopLeftArmTex.dispose();
+      r15TopRightArmTex.dispose();
+      r15OuterTorsoTex?.dispose();
+      r15OuterLeftArmTex?.dispose();
+      r15OuterRightArmTex?.dispose();
+      r15BottomsPelvisTex.dispose();
+      r15BottomsLeftLegTex.dispose();
+      r15BottomsRightLegTex.dispose();
+      r15LegwearLeftLegTex.dispose();
+      r15LegwearRightLegTex.dispose();
       faceTex.dispose();
       melonRindTex.dispose();
       cucumberTex.dispose();
+      cucumberSkinTex.dispose();
+      cucumberBumpTex.dispose();
+      bulgeFabricTex.dispose();
     },
   };
 }
@@ -1581,6 +3878,7 @@ export function applyChestProjectedUVs(
   options: {
     centerOffsetX: number;
     centerOffsetY: number;
+    torsoCenterY?: number;
     torsoW: number;
     torsoH: number;
     radius: number;
@@ -1597,6 +3895,7 @@ export function applyChestProjectedUVs(
   const {
     centerOffsetX,
     centerOffsetY,
+    torsoCenterY = 0,
     torsoW,
     torsoH,
     radius,
@@ -1619,7 +3918,7 @@ export function applyChestProjectedUVs(
 
     if (cropToChest) {
       u = 0.5 + (centerOffsetX + px) / torsoW;
-      v = 0.5 + (centerOffsetY + py) / torsoH;
+      v = 0.5 + (centerOffsetY - torsoCenterY + py) / torsoH;
     } else {
       u = 0.5 + px / (2 * safeRadius * scaleX);
       v = 0.5 + py / (2 * safeRadius * scaleY);
@@ -1628,15 +3927,14 @@ export function applyChestProjectedUVs(
     u = THREE.MathUtils.clamp(u, 0.01, 0.99);
     v = THREE.MathUtils.clamp(v, 0.01, 0.99);
 
-    if (pz < 0) {
+    if (pz < -0.05) {
       const backDepth = THREE.MathUtils.clamp(-pz / safeRadius, 0, 1);
-      if (wrapSides) {
-        // Blend smoothly toward the side fabric seam so rows/stripes wrap cleanly without backwards chest text
-        u = THREE.MathUtils.lerp(u, edgeU, THREE.MathUtils.smoothstep(backDepth, 0.1, 0.75));
-      } else {
-        // Clamp strictly to corner base shirt color on rear face
-        u = edgeU;
-        v = 0.96;
+      // Only blend the deep buried rear hemisphere inside the ribcage; keep all visible sides
+      // and underbust aligned strictly to the garment slice beneath.
+      if (wrapSides && backDepth > 0.58) {
+        u = THREE.MathUtils.lerp(u, edgeU, THREE.MathUtils.smoothstep(backDepth, 0.58, 0.96) * 0.55);
+      } else if (!wrapSides && backDepth > 0.45) {
+        u = THREE.MathUtils.lerp(u, edgeU, THREE.MathUtils.smoothstep(backDepth, 0.45, 0.94) * 0.85);
       }
     }
 
@@ -1665,5 +3963,56 @@ export function applySphericalUVs(geometry: THREE.BufferGeometry) {
     const v = 1 - theta / Math.PI;
     uv.setXY(i, u, v);
   }
+  uv.needsUpdate = true;
+}
+
+/**
+ * Projects UV coordinates of a rear ass cheek cloth shell onto the upper pelvis/hip slice
+ * of the active bottoms texture (`pantsTex` / `rightPantsTex`) so jeans, dolphin shorts,
+ * safety bloomers, and lace briefs wrap cleanly and reveal bare skin underneath when cheeky.
+ */
+export function applyAssProjectedUVs(
+  geometry: THREE.BufferGeometry,
+  options: {
+    side: 'left' | 'right';
+    bottomPreset: BottomPresetId;
+  }
+) {
+  const pos = geometry.attributes.position;
+  const uv = geometry.attributes.uv;
+  if (!pos || !uv) return;
+
+  const { side, bottomPreset } = options;
+  const isBrief = bottomPreset === 'lacePanties' || bottomPreset === 'garterBriefs';
+  const isSkirt =
+    bottomPreset === 'tennisSkirt' ||
+    bottomPreset === 'pleatedSkirt' ||
+    bottomPreset === 'tulleSkirt';
+  const isDolphin = bottomPreset === 'dolphinShorts';
+
+  const vLow = isBrief ? 0.78 : isSkirt ? 0.72 : isDolphin ? 0.64 : 0.62;
+  const vHigh = isBrief ? 0.99 : isSkirt ? 0.98 : isDolphin ? 0.92 : 0.89;
+
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+
+    const nx = THREE.MathUtils.clamp(px / 0.48, -1, 1);
+    const ny = THREE.MathUtils.clamp(py / 0.48, -1, 1);
+    // tOut = 0 at medial cleft, 1 at outer hip
+    const tOut = side === 'left' ? (1 - nx) * 0.5 : (1 + nx) * 0.5;
+    const tUp = (ny + 1) * 0.5;
+
+    let u: number;
+    if (isBrief || isDolphin) {
+      u = side === 'left' ? THREE.MathUtils.lerp(0.45, 0.08, tOut) : THREE.MathUtils.lerp(0.55, 0.92, tOut);
+    } else {
+      u = side === 'left' ? THREE.MathUtils.lerp(0.42, 0.18, tOut) : THREE.MathUtils.lerp(0.58, 0.82, tOut);
+    }
+    const v = THREE.MathUtils.lerp(vLow, vHigh, tUp);
+
+    uv.setXY(i, THREE.MathUtils.clamp(u, 0.01, 0.99), THREE.MathUtils.clamp(v, 0.01, 0.99));
+  }
+
   uv.needsUpdate = true;
 }

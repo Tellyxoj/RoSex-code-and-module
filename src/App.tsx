@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera, Check, Redo2, Undo2, Upload } from 'lucide-react';
+import { Camera, Check, Redo2, Undo2, UserRound } from 'lucide-react';
 import { ControlDock } from './components/ControlDock';
 import { StudioViewport, StudioViewportHandle } from './components/StudioViewport';
 import { RobloxAvatarLookup } from './components/RobloxAvatarLookup';
@@ -87,11 +87,24 @@ export default function App() {
   const [robloxObjModel, setRobloxObjModel] = useState<THREE.Group | null>(null);
   const [snapshotSaved, setSnapshotSaved] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [robloxOpen, setRobloxOpen] = useState(false);
 
   const viewportRef = useRef<StudioViewportHandle | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const lastEditMetaRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+
+  useEffect(() => {
+    if (!robloxOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setRobloxOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [robloxOpen]);
 
   const commitConfig = useCallback(
     (updater: (prev: StudioConfig) => StudioConfig, coalesceKey?: string) => {
@@ -268,7 +281,12 @@ export default function App() {
         )
         .map((a) => a.id) ?? [];
 
-    if (config.bodyType === 'blocky' && customBodyIds.length === 0) {
+    if (
+      (config.bodyType === 'blocky' ||
+        config.bodyType === 'womanBlocky' ||
+        config.bodyType === 'woman') &&
+      customBodyIds.length === 0
+    ) {
       setRobloxBodyBundle(null);
       return;
     }
@@ -514,9 +532,12 @@ export default function App() {
         onDropImageFile={handleLoadShirtFile}
       />
 
-      {/* Compact Top Bar */}
-      <header className="fixed top-2 left-1/2 -translate-x-1/2 z-20 w-[min(600px,94vw)] pointer-events-none">
-        <div className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1 bg-white/95 border border-slate-200 rounded-md shadow-xs">
+      {/* Clean Single-Row Top Bar */}
+      <header
+        ref={headerRef}
+        className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[min(640px,94vw)] pointer-events-none"
+      >
+        <div className="pointer-events-auto flex items-center justify-between gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg shadow-sm">
           <div className="flex items-center gap-2 min-w-0">
             <span
               style={{ fontFamily: '"Outfit", "Plus Jakarta Sans", sans-serif' }}
@@ -524,15 +545,17 @@ export default function App() {
             >
               PropRig 3D
             </span>
-            <div className="hidden sm:flex items-center gap-1 text-[10px] text-slate-500 tabular-nums truncate">
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 tabular-nums truncate">
               <span>
                 {config.robloxAvatar
                   ? `@${config.robloxAvatar.user.username}`
                   : config.bodyType === 'woman'
                     ? 'Woman'
-                    : config.bodyType === 'man'
-                      ? 'Man'
-                      : 'Blocky'}{' '}
+                    : config.bodyType === 'womanBlocky'
+                      ? 'Woman Blocky'
+                      : config.bodyType === 'man'
+                        ? 'Man'
+                        : 'Blocky'}{' '}
                 · {config.rigType.toUpperCase()}
               </span>
               <span aria-hidden="true">·</span>
@@ -544,17 +567,34 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setRobloxOpen((prev) => !prev)}
+              aria-expanded={robloxOpen}
+              title="Import a Roblox avatar by username"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                robloxOpen || config.robloxAvatar
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <UserRound className="w-3 h-3" />
+              <span>
+                {config.robloxAvatar ? `@${config.robloxAvatar.user.username}` : 'Roblox'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
               title={`Undo (Ctrl+Z)${canUndo ? ` · ${history.past.length} step${history.past.length === 1 ? '' : 's'}` : ''}`}
               aria-label="Undo configuration change"
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Undo2 className="w-2.5 h-2.5" />
-              <span>Undo</span>
+              <Undo2 className="w-3 h-3" />
+              <span className="hidden sm:inline">Undo</span>
             </button>
 
             <button
@@ -563,30 +603,21 @@ export default function App() {
               disabled={!canRedo}
               title={`Redo (Ctrl+Shift+Z)${canRedo ? ` · ${history.future.length} step${history.future.length === 1 ? '' : 's'}` : ''}`}
               aria-label="Redo configuration change"
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Redo2 className="w-2.5 h-2.5" />
-              <span>Redo</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-2.5 h-2.5" />
-              <span>Upload</span>
+              <Redo2 className="w-3 h-3" />
+              <span className="hidden sm:inline">Redo</span>
             </button>
 
             <button
               type="button"
               onClick={handleSnapshot}
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {snapshotSaved ? (
-                <Check className="w-2.5 h-2.5" />
+                <Check className="w-3 h-3" />
               ) : (
-                <Camera className="w-2.5 h-2.5" />
+                <Camera className="w-3 h-3" />
               )}
               <span>{snapshotSaved ? 'Saved' : 'Snap'}</span>
             </button>
@@ -594,11 +625,13 @@ export default function App() {
         </div>
 
         {uploadError && (
-          <div className="pointer-events-auto mt-1 mx-auto max-w-sm px-2.5 py-1 bg-white border border-rose-200 rounded text-[10px] text-rose-700 text-center shadow-xs">
+          <div className="pointer-events-auto mt-1.5 mx-auto max-w-sm px-3 py-1.5 bg-white border border-rose-200 rounded-md text-[11px] text-rose-700 text-center shadow-sm">
             {uploadError}
           </div>
         )}
         <RobloxAvatarLookup
+          isOpen={robloxOpen}
+          onClose={() => setRobloxOpen(false)}
           activeProfile={config.robloxAvatar}
           onApplyAvatar={handleApplyRobloxAvatar}
           onClearAvatar={handleClearRobloxAvatar}
