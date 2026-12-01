@@ -9,17 +9,22 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CucumberShape,
   FinishType,
+  GameSettings,
   isCucumberBulgeActive,
   PlayerInputState,
   RobloxBodyBundle,
   StudioConfig,
+  TimeOfDay,
 } from '../types/studio';
 import {
   AvatarRigHandles,
   createAvatarRig,
+  createCucumberOutlineGeometry,
   createInflatedShellGeometry,
-  createOutlineGeometry,
+  createNpcParkVisitors,
+  createOverheadNametag,
   createTorsoGeometry,
+  createTorsoOutlineGeometry,
   deformTorsoSoftBody,
   pushGeometryAlongNormals,
   sculptAssCheekShape,
@@ -36,6 +41,12 @@ import {
 } from '../utils/shirtTextures';
 import { updateClothingDynamics } from '../utils/clothingBuilder';
 import { RobloxImageCache, RobloxMeshCache } from '../utils/robloxAssets';
+import {
+  disposeAudioEngine,
+  playFootstep,
+  playJump,
+  updateWeatherAmbience,
+} from '../utils/soundEngine';
 
 export interface StudioViewportHandle {
   kickPhysics: () => void;
@@ -47,6 +58,7 @@ export interface StudioViewportHandle {
 
 interface StudioViewportProps {
   config: StudioConfig;
+  gameSettings: GameSettings;
   loadedShirtImage: HTMLImageElement | null;
   robloxImages: RobloxImageCache;
   robloxMeshes?: RobloxMeshCache;
@@ -54,16 +66,17 @@ interface StudioViewportProps {
   robloxObjModel?: THREE.Group | null;
   onDropImageFile: (file: File) => void;
   playerInputRef?: React.MutableRefObject<PlayerInputState>;
+  onStatsUpdate?: (fps: number, pos: { x: number; y: number; z: number }) => void;
 }
 
 interface PendulumState {
-  thetaX: number; // pitch (forward/back swing)
-  thetaZ: number; // roll (side swing)
-  twistY: number; // axial twist
+  thetaX: number;
+  thetaZ: number;
+  twistY: number;
   omegaX: number;
   omegaZ: number;
   omegaY: number;
-  dispX: number; // 3D elastic center displacement
+  dispX: number;
   dispY: number;
   dispZ: number;
   velX: number;
@@ -73,6 +86,17 @@ interface PendulumState {
 
 const _camTargetPos = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _moveVec = new THREE.Vector3();
+const _deltaPos = new THREE.Vector3();
+const _skyColor = new THREE.Color();
+const _fogColor = new THREE.Color();
+const _hemiSky = new THREE.Color();
+const _hemiGround = new THREE.Color();
+const _keyColor = new THREE.Color();
+const _rimColor = new THREE.Color();
+const _outlineTint = new THREE.Color();
 
 interface RandomPoseTargets {
   bodyY: number;
@@ -130,20 +154,26 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
-function getCameraPresetTargets(preset: StudioConfig['cameraPreset']): {
+function getCameraPresetTargets(
+  preset: StudioConfig['cameraPreset'],
+  anchor: THREE.Vector3
+): {
   pos: [number, number, number];
   look: [number, number, number];
 } {
+  const ax = anchor.x;
+  const ay = anchor.y;
+  const az = anchor.z;
   switch (preset) {
     case 'front':
-      return { pos: [0, 3.1, 7.2], look: [0, 2.75, 0] };
+      return { pos: [ax, ay + 3.1, az + 7.2], look: [ax, ay + 2.75, az] };
     case 'side':
-      return { pos: [7.0, 3.05, 0.45], look: [0, 2.75, 0.25] };
+      return { pos: [ax + 7.0, ay + 3.05, az + 0.45], look: [ax, ay + 2.75, az + 0.25] };
     case 'closeup':
-      return { pos: [0.65, 3.35, 3.7], look: [0, 3.15, 0.6] };
+      return { pos: [ax + 0.65, ay + 3.35, az + 3.7], look: [ax, ay + 3.15, az + 0.6] };
     case 'threeQuarter':
     default:
-      return { pos: [3.2, 3.6, 6.4], look: [0, 2.7, 0.15] };
+      return { pos: [ax + 3.2, ay + 3.7, az + 6.8], look: [ax, ay + 2.7, az + 0.15] };
   }
 }
 
@@ -197,10 +227,81 @@ function applyMaterialFinish(mat: THREE.MeshPhysicalMaterial, finish: FinishType
   mat.needsUpdate = true;
 }
 
+const SKY_PRESETS: Record<
+  TimeOfDay,
+  {
+    sky: number;
+    hemiSky: number;
+    hemiGround: number;
+    hemiInt: number;
+    keyCol: number;
+    keyInt: number;
+    rimCol: number;
+    rimInt: number;
+    sunPos: [number, number, number];
+    dayFactor: number;
+    isNight: boolean;
+  }
+> = {
+  morning: {
+    sky: 0xfde2c8,
+    hemiSky: 0xfef3c7,
+    hemiGround: 0x94a3b8,
+    hemiInt: 0.78,
+    keyCol: 0xffedd5,
+    keyInt: 1.35,
+    rimCol: 0xfdba74,
+    rimInt: 0.65,
+    sunPos: [14, 10, 8],
+    dayFactor: 0.75,
+    isNight: false,
+  },
+  day: {
+    sky: 0xcbe4f9,
+    hemiSky: 0xe0f2fe,
+    hemiGround: 0x64748b,
+    hemiInt: 0.85,
+    keyCol: 0xfff9eb,
+    keyInt: 1.6,
+    rimCol: 0xbfdbfe,
+    rimInt: 0.68,
+    sunPos: [10, 18, 12],
+    dayFactor: 1.0,
+    isNight: false,
+  },
+  sunset: {
+    sky: 0x7c4a6b,
+    hemiSky: 0xfb923c,
+    hemiGround: 0x3b2f4a,
+    hemiInt: 0.68,
+    keyCol: 0xfb7185,
+    keyInt: 1.25,
+    rimCol: 0xfdba74,
+    rimInt: 0.82,
+    sunPos: [-16, 7.5, 10],
+    dayFactor: 0.32,
+    isNight: false,
+  },
+  night: {
+    sky: 0x0f172a,
+    hemiSky: 0x3b4d7a,
+    hemiGround: 0x0f172a,
+    hemiInt: 0.55,
+    keyCol: 0x93c5fd,
+    keyInt: 0.82,
+    rimCol: 0x818cf8,
+    rimInt: 0.65,
+    sunPos: [-9, 16, -11],
+    dayFactor: 0.0,
+    isNight: true,
+  },
+};
+
 export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportProps>(
   (
     {
       config,
+      gameSettings,
       loadedShirtImage,
       robloxImages,
       robloxMeshes = {},
@@ -208,12 +309,15 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       robloxObjModel = null,
       onDropImageFile,
       playerInputRef,
+      onStatsUpdate,
     },
     ref
   ) => {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const configRef = useRef<StudioConfig>(config);
     configRef.current = config;
+    const gameSettingsRef = useRef<GameSettings>(gameSettings);
+    gameSettingsRef.current = gameSettings;
     const loadedImageRef = useRef<HTMLImageElement | null>(loadedShirtImage);
     loadedImageRef.current = loadedShirtImage;
     const robloxImagesRef = useRef<RobloxImageCache>(robloxImages);
@@ -224,6 +328,8 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
     robloxBodyBundleRef.current = robloxBodyBundle;
     const robloxObjModelRef = useRef<THREE.Group | null>(robloxObjModel);
     robloxObjModelRef.current = robloxObjModel;
+    const onStatsUpdateRef = useRef(onStatsUpdate);
+    onStatsUpdateRef.current = onStatsUpdate;
 
     const [webglUnavailable, setWebglUnavailable] = useState(false);
     const [contextLost, setContextLost] = useState(false);
@@ -233,24 +339,30 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
     const texturesRef = useRef<AvatarTextureBundle | null>(null);
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
     const composerRef = useRef<EffectComposer | null>(null);
+    const gtaoPassRef = useRef<GTAOPass | null>(null);
+    const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
     const sceneRef = useRef<THREE.Scene | null>(null);
     const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
     const controlsRef = useRef<OrbitControls | null>(null);
     const baseplateRef = useRef<BaseplateHandles | null>(null);
     const stageGroupRef = useRef<THREE.Group | null>(null);
+    const playerNametagRef = useRef<ReturnType<typeof createOverheadNametag> | null>(null);
+    const isSoftwareGlRef = useRef(false);
+
     const camTransitionActiveRef = useRef(false);
     const lastCamPresetRef = useRef<StudioConfig['cameraPreset']>(config.cameraPreset);
     const lastCucumberShapeRef = useRef<CucumberShape>(config.cucumberShape);
+    const didInitialRigSyncRef = useRef(false);
 
     const playerStateRef = useRef({
-      pos: new THREE.Vector3(0, 0.04, 0),
+      pos: new THREE.Vector3(0, 0.1, 0),
       velY: 0,
       rotY: 0,
       isGrounded: true,
       moveSpeed: 0,
       stridePhase: 0,
+      lastStepIndex: 0,
     });
-    const prevPlayerPosRef = useRef({ x: 0, y: 0.04, z: 0 });
     const lastTorsoSculptHashRef = useRef('');
 
     const createEmptyPendulumState = (): PendulumState => ({
@@ -282,6 +394,33 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       cucumber: { ...createEmptyPendulumState(), thetaX: 0.05 },
     });
 
+    const applyOutlineSettings = (
+      rig: AvatarRigHandles,
+      cfg: StudioConfig,
+      gs: GameSettings
+    ) => {
+      const enabled = cfg.showOutline && gs.outlineMode !== 'none';
+      const thicknessScale = 1 + (gs.outlineThickness - 5) * 0.006;
+      for (const ol of rig.outlineMeshes) {
+        ol.visible = enabled;
+        ol.scale.setScalar(thicknessScale);
+      }
+      if (rig.cucumberProp) {
+        const bulgeActive = isCucumberBulgeActive(cfg);
+        rig.cucumberProp.outlineMesh.visible = enabled && cfg.showCucumber && !bulgeActive;
+        rig.cucumberProp.bulgeOutlineMesh.visible = enabled && cfg.showCucumber && bulgeActive;
+      }
+
+      if (gs.outlineMode === 'color') {
+        _outlineTint.set(gs.outlineColor || '#ec4899');
+        _outlineTint.multiplyScalar(THREE.MathUtils.clamp(gs.outlineBrightness, 0.4, 1.6));
+        rig.outlineMaterial.color.copy(_outlineTint);
+      } else {
+        const b = THREE.MathUtils.clamp(gs.outlineBrightness, 0.4, 1.6);
+        rig.outlineMaterial.color.setRGB(0.06 * b, 0.09 * b, 0.16 * b);
+      }
+    };
+
     const syncRigProperties = (
       nextConfig: StudioConfig,
       nextImage: HTMLImageElement | null,
@@ -300,6 +439,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
       if (rebuildAvatar || !rig || !texturesRef.current) {
         if (rigRef.current) {
+          if (playerNametagRef.current) {
+            rigRef.current.root.remove(playerNametagRef.current.sprite);
+          }
           scene.remove(rigRef.current.root);
           rigRef.current.dispose();
         }
@@ -323,6 +465,12 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         );
         texturesRef.current = nextBundle;
         rigRef.current = nextRig;
+        nextRig.root.position.copy(playerStateRef.current.pos);
+        nextRig.root.rotation.y = playerStateRef.current.rotY;
+        if (playerNametagRef.current) {
+          playerNametagRef.current.sprite.position.set(0, 5.55, 0);
+          nextRig.root.add(playerNametagRef.current.sprite);
+        }
         scene.add(nextRig.root);
       }
 
@@ -330,12 +478,11 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       const activeBundle = texturesRef.current!;
       const pb = activeRig.propBounds;
 
-      // Update center-rigged prop scale, offsets, stem visibility, gizmos, and UV chest projection
       const shapeScaleX = nextConfig.shape === 'oval' ? 0.9 : 1.0;
       const shapeScaleY = nextConfig.shape === 'oval' ? 1.16 : 1.0;
       const shapeScaleZ = nextConfig.shape === 'oval' ? 0.9 : 1.0;
       const attachY = nextConfig.offsetY + pb.chestYOffset;
-      const attachZ = (-nextConfig.offsetZ - 0.6) + (pb.chestFrontZ - 0.12);
+      const attachZ = -nextConfig.offsetZ - 0.6 + (pb.chestFrontZ - 0.12);
       const centerOffsetY = attachY;
       const torsoW = pb.torsoW;
       const torsoH = pb.torsoH;
@@ -343,44 +490,66 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
       activeRig.waistBeltMesh.visible = false;
       activeRig.skirtMesh.visible = false;
-      for (const ol of activeRig.outlineMeshes) {
-        ol.visible = nextConfig.showOutline;
-      }
+      applyOutlineSettings(activeRig, nextConfig, gameSettingsRef.current);
+
       const isShirtSync = nextConfig.propMode === 'shirtSync';
 
-      if (!rebuildAvatar && activeRig.softBodyTorso) {
-        const sculptHash = `${nextConfig.bodyType}_${nextConfig.scale}_${nextConfig.sag}_${nextConfig.shape}_${nextConfig.offsetX}_${nextConfig.offsetY}_${nextConfig.offsetZ}_${nextConfig.showChest}_${nextConfig.showAss}_${nextConfig.assScale}_${nextConfig.assSag}_${nextConfig.assShape}_${nextConfig.assOffsetX}_${nextConfig.assOffsetY}_${nextConfig.assOffsetZ}`;
+      const sculptHash = `${nextConfig.bodyType}_${nextConfig.scale}_${nextConfig.sag}_${nextConfig.shape}_${nextConfig.offsetX}_${nextConfig.offsetY}_${nextConfig.offsetZ}_${nextConfig.showChest}_${nextConfig.showAss}_${nextConfig.assScale}_${nextConfig.assSag}_${nextConfig.assShape}_${nextConfig.assOffsetX}_${nextConfig.assOffsetY}_${nextConfig.assOffsetZ}_${nextConfig.showCucumber}_${nextConfig.cucumberBulgeMode}_${nextConfig.cucumberScale}_${nextConfig.cucumberThickness}_${nextConfig.bottomPreset}`;
+      if (rebuildAvatar) {
+        lastTorsoSculptHashRef.current = sculptHash;
+      } else if (activeRig.softBodyTorso) {
         if (lastTorsoSculptHashRef.current !== sculptHash) {
           lastTorsoSculptHashRef.current = sculptHash;
           const newTorsoGeo = createTorsoGeometry(nextConfig.bodyType, nextConfig);
           activeRig.torsoMesh.geometry.dispose();
           activeRig.torsoMesh.geometry = newTorsoGeo;
-          activeRig.softBodyTorso.basePositionsTorso = new Float32Array(newTorsoGeo.attributes.position.array);
+          activeRig.softBodyTorso.basePositionsTorso = new Float32Array(
+            newTorsoGeo.attributes.position.array
+          );
 
-          const newTopGeo = createInflatedShellGeometry(newTorsoGeo, 0.034, false);
+          if (activeRig.softBodyTorso.torsoBottomsShell) {
+            const newBottomsGeo = createInflatedShellGeometry(newTorsoGeo, 0.026, false);
+            activeRig.softBodyTorso.torsoBottomsShell.geometry.dispose();
+            activeRig.softBodyTorso.torsoBottomsShell.geometry = newBottomsGeo;
+            activeRig.softBodyTorso.basePositionsBottoms = new Float32Array(
+              newBottomsGeo.attributes.position.array
+            );
+          }
+
+          const newTopGeo = createInflatedShellGeometry(newTorsoGeo, 0.042, false);
           activeRig.softBodyTorso.torsoTopShell.geometry.dispose();
           activeRig.softBodyTorso.torsoTopShell.geometry = newTopGeo;
-          activeRig.softBodyTorso.basePositionsTop = new Float32Array(newTopGeo.attributes.position.array);
+          activeRig.softBodyTorso.basePositionsTop = new Float32Array(
+            newTopGeo.attributes.position.array
+          );
 
           if (activeRig.softBodyTorso.torsoOuterShell) {
-            const newOuterGeo = createInflatedShellGeometry(newTorsoGeo, 0.070, false);
+            const newOuterGeo = createInflatedShellGeometry(newTorsoGeo, 0.072, false);
             activeRig.softBodyTorso.torsoOuterShell.geometry.dispose();
             activeRig.softBodyTorso.torsoOuterShell.geometry = newOuterGeo;
-            activeRig.softBodyTorso.basePositionsOuter = new Float32Array(newOuterGeo.attributes.position.array);
+            activeRig.softBodyTorso.basePositionsOuter = new Float32Array(
+              newOuterGeo.attributes.position.array
+            );
           }
 
           if (activeRig.softBodyTorso.torsoOutlineMesh) {
-            const newOutlineGeo = createOutlineGeometry(newTorsoGeo, 0.028);
+            const newOutlineGeo = createTorsoOutlineGeometry(newTorsoGeo, 0.028);
             activeRig.softBodyTorso.torsoOutlineMesh.geometry.dispose();
             activeRig.softBodyTorso.torsoOutlineMesh.geometry = newOutlineGeo;
-            activeRig.softBodyTorso.basePositionsOutline = new Float32Array(newOutlineGeo.attributes.position.array);
+            activeRig.softBodyTorso.basePositionsOutline = new Float32Array(
+              newOutlineGeo.attributes.position.array
+            );
           }
         }
       }
 
-      const isInnerSheer =
-        nextConfig.shirtPreset === 'meshTop' || nextConfig.shirtPreset === 'sheerBabydoll';
-      const isOuterSheer = nextConfig.outerwearPreset === 'sheerBabydoll';
+      if (activeRig.softBodyTorso?.torsoBottomsShell) {
+        const showTorsoBottoms = nextConfig.assClothMode === 'matchBottoms';
+        activeRig.softBodyTorso.torsoBottomsShell.visible = showTorsoBottoms;
+        activeRig.softBodyTorso.torsoBottomsShell.castShadow = showTorsoBottoms;
+      }
+
+      const isInnerSheer = nextConfig.shirtPreset === 'meshTop';
       const hasOuterLayer = Boolean(activeBundle.outerFrontTex);
       const torsoSkinHex = nextConfig.robloxAvatar?.bodyColors.torsoColor ?? nextConfig.skinTone;
 
@@ -400,9 +569,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       applyMaterialFinish(activeRig.propClothInnerMaterial, nextConfig.finish);
 
       activeRig.propClothOuterMaterial.map = activeBundle.outerFrontTex;
-      activeRig.propClothOuterMaterial.transparent = isOuterSheer;
-      activeRig.propClothOuterMaterial.depthWrite = !isOuterSheer;
-      activeRig.propClothOuterMaterial.alphaTest = isOuterSheer ? 0.02 : 0.35;
+      activeRig.propClothOuterMaterial.transparent = false;
+      activeRig.propClothOuterMaterial.depthWrite = true;
+      activeRig.propClothOuterMaterial.alphaTest = 0.35;
       applyMaterialFinish(activeRig.propClothOuterMaterial, nextConfig.finish);
 
       const coneRad = Math.tan(THREE.MathUtils.degToRad(nextConfig.upperAngle)) * 0.85;
@@ -412,10 +581,19 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const xSign = side === 'left' ? -1 : 1;
         const xOff = xSign * nextConfig.offsetX * pb.chestXScale;
 
-        prop.anchorGroup.visible =
-          nextConfig.showChest && !(activeRig.softBodyTorso && isShirtSync);
-        prop.anchorGroup.position.set(xOff, attachY, attachZ);
+        const hideSeparateChestMeshes = Boolean(activeRig.softBodyTorso && isShirtSync);
+        prop.anchorGroup.visible = nextConfig.showChest;
+        if (hideSeparateChestMeshes) {
+          prop.anchorGroup.position.set(
+            xSign * (0.38 + nextConfig.offsetX * 0.14),
+            -0.06 + nextConfig.offsetY * 0.2,
+            pb.chestFrontZ + 0.18
+          );
+        } else {
+          prop.anchorGroup.position.set(xOff, attachY, attachZ);
+        }
         prop.anchorGroup.rotation.y = xSign * 0.085;
+        prop.melonMesh.visible = !hideSeparateChestMeshes;
         prop.melonMesh.position.set(0, 0, 0);
         prop.hitProxy.position.set(0, 0, 0);
         prop.hitProxy.scale.set(
@@ -429,22 +607,26 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           propBaseScale * shapeScaleZ
         );
 
-        prop.clothInnerMesh.visible = isShirtSync;
+        prop.clothInnerMesh.visible = isShirtSync && !hideSeparateChestMeshes;
         prop.clothInnerMesh.castShadow = !isInnerSheer;
         prop.clothInnerMesh.scale.copy(prop.melonMesh.scale);
 
-        prop.clothOuterMesh.visible = isShirtSync && hasOuterLayer;
-        prop.clothOuterMesh.castShadow = !isOuterSheer;
+        prop.clothOuterMesh.visible = isShirtSync && hasOuterLayer && !hideSeparateChestMeshes;
+        prop.clothOuterMesh.castShadow = true;
         prop.clothOuterMesh.scale.copy(prop.melonMesh.scale);
 
-        prop.stemGroup.visible = nextConfig.propMode === 'classicMelon' && nextConfig.addStem;
+        prop.stemGroup.visible =
+          nextConfig.propMode === 'classicMelon' && nextConfig.addStem && !hideSeparateChestMeshes;
         prop.stemGroup.position.set(0, 0.48, 0);
         prop.stemGroup.scale.set(1 / shapeScaleX, 1 / shapeScaleY, 1 / shapeScaleZ);
         prop.stemGroup.rotation.set(0, 0, -0.15);
 
-        prop.gizmoGroup.visible = nextConfig.showGizmos && nextConfig.showChest;
-        prop.tetherLine.visible = nextConfig.showGizmos && nextConfig.showChest;
-        prop.axisNeedle.visible = nextConfig.showGizmos && nextConfig.showChest;
+        prop.gizmoGroup.visible =
+          nextConfig.showGizmos && nextConfig.showChest && !hideSeparateChestMeshes;
+        prop.tetherLine.visible =
+          nextConfig.showGizmos && nextConfig.showChest && !hideSeparateChestMeshes;
+        prop.axisNeedle.visible =
+          nextConfig.showGizmos && nextConfig.showChest && !hideSeparateChestMeshes;
         prop.coneMesh.scale.set(coneRad, 0.85, coneRad);
 
         sculptChestPropSag(
@@ -498,7 +680,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       updateSide('left');
       updateSide('right');
 
-      // Update rear 3D Ass Props + layered bottoms cloth shell
+      // Rear glute contour
       activeRig.assMaterial.color.set(torsoSkinHex);
       applyMaterialFinish(activeRig.assMaterial, nextConfig.finish);
       activeRig.assClothLeftMaterial.map = activeBundle.pantsTex;
@@ -516,10 +698,19 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const xSign = side === 'left' ? -1 : 1;
         const xOff = xSign * nextConfig.assOffsetX * pb.chestXScale;
 
-        ass.anchorGroup.visible =
-          nextConfig.showAss && !(activeRig.softBodyTorso && isShirtSync);
-        ass.anchorGroup.position.set(xOff, assAttachY, assAttachZ);
+        const hideSeparateAssMeshes = Boolean(activeRig.softBodyTorso && isShirtSync);
+        ass.anchorGroup.visible = nextConfig.showAss;
+        if (hideSeparateAssMeshes) {
+          ass.anchorGroup.position.set(
+            xSign * (0.39 + nextConfig.assOffsetX * 0.15),
+            -0.68 + nextConfig.assOffsetY * 0.15,
+            -pb.chestFrontZ - 0.1
+          );
+        } else {
+          ass.anchorGroup.position.set(xOff, assAttachY, assAttachZ);
+        }
         ass.anchorGroup.rotation.y = -xSign * 0.075;
+        ass.cheekMesh.visible = !hideSeparateAssMeshes;
         ass.cheekMesh.scale.setScalar(assBaseScale);
         ass.hitProxy.scale.setScalar(assBaseScale);
 
@@ -531,9 +722,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           side
         );
 
-        ass.clothMesh.visible = showAssCloth;
+        ass.clothMesh.visible = showAssCloth && !hideSeparateAssMeshes;
         ass.clothMesh.scale.copy(ass.cheekMesh.scale);
-        if (showAssCloth) {
+        if (showAssCloth && !hideSeparateAssMeshes) {
           sculptAssCheekShape(
             ass.clothMesh.geometry,
             ass.clothBasePositions,
@@ -552,11 +743,15 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       updateAssSide('left');
       updateAssSide('right');
 
-      // Update cucumber body part below torso between the legs (or swap to clothed bulge)
+      // Clothed Front Contour
       const bulgeActive = isCucumberBulgeActive(nextConfig);
       const cucumberPitchRad = THREE.MathUtils.degToRad(nextConfig.cucumberPitch);
       activeRig.cucumberProp.anchorGroup.visible = nextConfig.showCucumber;
-      activeRig.cucumberProp.anchorGroup.position.set(0, pb.pelvisY, pb.pelvisZ);
+      activeRig.cucumberProp.anchorGroup.position.set(
+        0,
+        pb.pelvisY + (bulgeActive ? 0.02 : 0.05),
+        pb.pelvisZ - (bulgeActive ? 0.02 : 0.1)
+      );
 
       activeRig.cucumberProp.meshGroup.visible = nextConfig.showCucumber && !bulgeActive;
       activeRig.cucumberProp.meshGroup.rotation.x = cucumberPitchRad;
@@ -565,10 +760,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       activeRig.cucumberProp.meshGroup.scale.set(girthScale, girthScale, lenScale);
       activeRig.cucumberProp.calyxMesh.visible =
         nextConfig.cucumberColorMode === 'green' && !bulgeActive;
-      activeRig.cucumberProp.outlineMesh.visible = nextConfig.showOutline && !bulgeActive;
 
       activeRig.cucumberProp.bulgeGroup.visible = nextConfig.showCucumber && bulgeActive;
-      activeRig.cucumberProp.bulgeGroup.position.set(0, 0.02, 0.04);
+      activeRig.cucumberProp.bulgeGroup.position.set(0, 0.01, -0.02);
       const bulgeWidth =
         THREE.MathUtils.clamp(0.76 + 0.32 * nextConfig.cucumberScale, 0.68, 1.32) *
         THREE.MathUtils.clamp(0.78 + 0.26 * nextConfig.cucumberThickness, 0.72, 1.28);
@@ -578,18 +772,20 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         1.35
       );
       activeRig.cucumberProp.bulgeGroup.scale.set(bulgeWidth, bulgeDepth, bulgeDepth);
-      activeRig.cucumberProp.bulgeOutlineMesh.visible = nextConfig.showOutline && bulgeActive;
 
       activeRig.bulgeMaterial.map = activeBundle.bulgeFabricTex;
       activeRig.bulgeMaterial.needsUpdate = true;
 
       if (nextConfig.cucumberColorMode === 'skin') {
         activeRig.cucumberMaterial.map = activeBundle.cucumberSkinTex;
-        activeRig.cucumberMaterial.bumpMap = activeBundle.cucumberBumpTex;
+        activeRig.cucumberMaterial.bumpMap = activeBundle.cucumberSkinBumpTex;
         activeRig.cucumberMaterial.bumpScale = 0.018;
         activeRig.cucumberMaterial.color.setHex(0xffffff);
-        activeRig.cucumberMaterial.roughness = 0.56;
-        activeRig.cucumberMaterial.metalness = 0.02;
+        activeRig.cucumberMaterial.roughness = 0.48;
+        activeRig.cucumberMaterial.metalness = 0.01;
+        activeRig.cucumberMaterial.clearcoat = 0.14;
+        activeRig.cucumberMaterial.clearcoatRoughness = 0.42;
+        activeRig.cucumberMaterial.sheen = 0.25;
       } else {
         activeRig.cucumberMaterial.map = activeBundle.cucumberTex;
         activeRig.cucumberMaterial.bumpMap = activeBundle.cucumberBumpTex;
@@ -597,6 +793,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         activeRig.cucumberMaterial.color.setHex(0xffffff);
         activeRig.cucumberMaterial.roughness = 0.44;
         activeRig.cucumberMaterial.metalness = 0.04;
+        activeRig.cucumberMaterial.clearcoat = 0.08;
+        activeRig.cucumberMaterial.clearcoatRoughness = 0.4;
+        activeRig.cucumberMaterial.sheen = 0.0;
       }
       activeRig.cucumberMaterial.needsUpdate = true;
 
@@ -608,11 +807,13 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           nextConfig.cucumberShape
         );
         activeRig.cucumberProp.outlineMesh.geometry.dispose();
-        activeRig.cucumberProp.outlineMesh.geometry = createOutlineGeometry(
+        activeRig.cucumberProp.outlineMesh.geometry = createCucumberOutlineGeometry(
           activeRig.cucumberProp.cucumberMesh.geometry,
-          0.022
+          0.02
         );
       }
+
+      applyOutlineSettings(activeRig, nextConfig, gameSettingsRef.current);
 
       activeRig.cucumberProp.gizmoGroup.visible =
         nextConfig.showGizmos && nextConfig.showCucumber;
@@ -622,6 +823,28 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       activeRig.cucumberProp.axisNeedle.visible =
         nextConfig.showGizmos && nextConfig.showCucumber && !bulgeActive;
       activeRig.cucumberProp.coneMesh.scale.set(coneRad * 0.75, 0.7, coneRad * 0.75);
+    };
+
+    const doRespawn = () => {
+      const pState = playerStateRef.current;
+      const startY = configRef.current.showBaseplate ? 0.1 : 0.0;
+      pState.pos.set(0, startY, 0);
+      pState.velY = 0;
+      pState.rotY = 0;
+      pState.isGrounded = true;
+      pState.moveSpeed = 0;
+      if (rigRef.current) {
+        rigRef.current.root.position.copy(pState.pos);
+        rigRef.current.root.rotation.y = 0;
+      }
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      if (camera && controls) {
+        const targets = getCameraPresetTargets(configRef.current.cameraPreset, pState.pos);
+        camera.position.set(...targets.pos);
+        controls.target.set(...targets.look);
+        controls.update();
+      }
     };
 
     useImperativeHandle(ref, () => ({
@@ -667,21 +890,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           cucumber: createEmptyPendulumState(),
         };
       },
-      resetPlayerToSpawn: () => {
-        playerStateRef.current.pos.set(0, 0.04, 0);
-        playerStateRef.current.velY = 0;
-        playerStateRef.current.rotY = 0;
-        playerStateRef.current.isGrounded = true;
-        playerStateRef.current.moveSpeed = 0;
-        prevPlayerPosRef.current = { x: 0, y: 0.04, z: 0 };
-        const camera = cameraRef.current;
-        const controls = controlsRef.current;
-        if (camera && controls) {
-          camera.position.set(0, 3.6, 7.2);
-          controls.target.set(0, 2.7, 0);
-          controls.update();
-        }
-      },
+      resetPlayerToSpawn: doRespawn,
       captureSnapshot: () => {
         const renderer = rendererRef.current;
         const composer = composerRef.current;
@@ -729,6 +938,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       if (!mount) return;
 
       const isSoftwareGl = detectSoftwareWebGL();
+      isSoftwareGlRef.current = isSoftwareGl;
       let renderer: THREE.WebGLRenderer;
       try {
         renderer = new THREE.WebGLRenderer({
@@ -743,9 +953,24 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       rendererRef.current = renderer;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.08;
-      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.toneMappingExposure = 1.06;
+
+      const computeTargetPr = () => {
+        if (isSoftwareGl) return 1;
+        const dpr = window.devicePixelRatio || 1;
+        switch (gameSettingsRef.current.renderScale) {
+          case 'eco':
+            return 0.75;
+          case 'crisp':
+            return Math.min(dpr, 2);
+          case 'standard':
+          default:
+            return Math.min(dpr, 1.25);
+        }
+      };
+
+      renderer.setPixelRatio(computeTargetPr());
+      renderer.shadowMap.enabled = !isSoftwareGl && gameSettingsRef.current.shadows;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.setSize(mount.clientWidth || 1, mount.clientHeight || 1);
       renderer.domElement.style.display = 'block';
@@ -765,9 +990,10 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
       const scene = new THREE.Scene();
       sceneRef.current = scene;
-      const bgHex = 0xe8edf3;
+      const bgHex = 0xcbe4f9;
       scene.background = new THREE.Color(bgHex);
-      scene.fog = new THREE.FogExp2(bgHex, 0.022);
+      const sceneFog = new THREE.FogExp2(bgHex, 0.0085);
+      scene.fog = sceneFog;
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -775,53 +1001,57 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       pmremGenerator.dispose();
 
       const camera = new THREE.PerspectiveCamera(
-        42,
+        46,
         (mount.clientWidth || 1) / Math.max(1, mount.clientHeight || 1),
         0.1,
-        100
+        240
       );
       cameraRef.current = camera;
-      const initialCam = getCameraPresetTargets(configRef.current.cameraPreset);
+      const initialCam = getCameraPresetTargets(
+        configRef.current.cameraPreset,
+        playerStateRef.current.pos
+      );
       camera.position.set(...initialCam.pos);
 
       const controls = new OrbitControls(camera, renderer.domElement);
       controlsRef.current = controls;
       controls.target.set(...initialCam.look);
       controls.enableDamping = !isSoftwareGl;
-      controls.dampingFactor = 0.07;
+      controls.dampingFactor = 0.08;
       controls.minDistance = 2.8;
-      controls.maxDistance = 12.5;
-      controls.minPolarAngle = 0.25;
-      controls.maxPolarAngle = Math.PI * 0.51;
+      controls.maxDistance = gameSettingsRef.current.cameraDistance;
+      controls.rotateSpeed = gameSettingsRef.current.cameraSensitivity;
+      controls.minPolarAngle = 0.22;
+      controls.maxPolarAngle = Math.PI * 0.49;
       controls.addEventListener('start', () => {
         camTransitionActiveRef.current = false;
       });
 
-      // Balanced 3-point studio lighting rig
-      const hemi = new THREE.HemisphereLight(0xdbeafe, 0x94a3b8, 0.72);
+      // Sky & sunlight rig
+      const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x64748b, 0.85);
       scene.add(hemi);
 
-      const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.55);
-      keyLight.position.set(5.5, 9.5, 6.5);
-      keyLight.castShadow = !isSoftwareGl;
+      const keyLight = new THREE.DirectionalLight(0xfff9eb, 1.6);
+      keyLight.position.set(10, 18, 12);
+      keyLight.castShadow = !isSoftwareGl && gameSettingsRef.current.shadows;
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 1;
-      keyLight.shadow.camera.far = 26;
-      keyLight.shadow.camera.left = -24;
-      keyLight.shadow.camera.right = 24;
+      keyLight.shadow.camera.far = 65;
+      keyLight.shadow.camera.left = -26;
+      keyLight.shadow.camera.right = 26;
       keyLight.shadow.camera.top = 26;
-      keyLight.shadow.camera.bottom = -24;
-      keyLight.shadow.camera.near = 1;
-      keyLight.shadow.camera.far = 60;
+      keyLight.shadow.camera.bottom = -26;
       keyLight.shadow.bias = -0.0005;
       keyLight.shadow.normalBias = 0.02;
       scene.add(keyLight);
+      scene.add(keyLight.target);
+      keyLightRef.current = keyLight;
 
-      const rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.72);
-      rimLight.position.set(-5.0, 5.5, -5.5);
+      const rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.68);
+      rimLight.position.set(-8, 10, -10);
       scene.add(rimLight);
 
-      // Grounded studio turntable & floor
+      // Studio turntable fallback when baseplate is toggled off
       const stageGroup = new THREE.Group();
       scene.add(stageGroup);
       stageGroupRef.current = stageGroup;
@@ -851,13 +1081,72 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       trimRing.position.y = 0.002;
       stageGroup.add(trimRing);
 
-      // Roblox Studded Baseplate & Obstacles
+      // Courtyard Park Baseplate
       const maxAniso = renderer.capabilities.getMaxAnisotropy();
       const baseplate = buildBaseplate(configRef.current.baseplateTheme, maxAniso);
       scene.add(baseplate.group);
       baseplateRef.current = baseplate;
       baseplate.group.visible = configRef.current.showBaseplate;
       stageGroup.visible = !configRef.current.showBaseplate;
+
+      // NPC Park Visitors
+      const npcBundle = createNpcParkVisitors();
+      scene.add(npcBundle.group);
+
+      // Player Overhead Nametag
+      const playerNametag = createOverheadNametag(
+        gameSettingsRef.current.displayName,
+        `${gameSettingsRef.current.identityTag} · ${gameSettingsRef.current.styleBadge}`,
+        '#ec4899'
+      );
+      playerNametagRef.current = playerNametag;
+
+      // Procedural Weather Particle Group (centered around player XZ)
+      const weatherGroup = new THREE.Group();
+      scene.add(weatherGroup);
+
+      const RAIN_COUNT = 260;
+      const rainPositions = new Float32Array(RAIN_COUNT * 6);
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        const rx = (Math.random() - 0.5) * 44;
+        const ry = Math.random() * 20;
+        const rz = (Math.random() - 0.5) * 44;
+        rainPositions[i * 6] = rx;
+        rainPositions[i * 6 + 1] = ry;
+        rainPositions[i * 6 + 2] = rz;
+        rainPositions[i * 6 + 3] = rx - 0.14;
+        rainPositions[i * 6 + 4] = ry - 0.9;
+        rainPositions[i * 6 + 5] = rz;
+      }
+      const rainGeo = new THREE.BufferGeometry();
+      rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+      const rainMat = new THREE.LineBasicMaterial({
+        color: 0xcbe4ff,
+        transparent: true,
+        opacity: 0.52,
+      });
+      const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+      rainLines.visible = false;
+      weatherGroup.add(rainLines);
+
+      const SNOW_COUNT = 240;
+      const snowPositions = new Float32Array(SNOW_COUNT * 3);
+      for (let i = 0; i < SNOW_COUNT; i++) {
+        snowPositions[i * 3] = (Math.random() - 0.5) * 44;
+        snowPositions[i * 3 + 1] = Math.random() * 20;
+        snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
+      }
+      const snowGeo = new THREE.BufferGeometry();
+      snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+      const snowMat = new THREE.PointsMaterial({
+        color: 0xf8fafc,
+        size: 0.24,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const snowPoints = new THREE.Points(snowGeo, snowMat);
+      snowPoints.visible = false;
+      weatherGroup.add(snowPoints);
 
       const shadowTex = createContactShadowTexture();
       const contactShadow = new THREE.Mesh(
@@ -870,20 +1159,22 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         })
       );
       contactShadow.rotation.x = -Math.PI / 2;
-      contactShadow.position.set(0, 0.005, 0);
+      contactShadow.position.set(0, 0.105, 0);
       scene.add(contactShadow);
 
-      // Build initial avatar rig
+      // Build initial avatar rig (mark synced so reactive useEffect doesn't double-build)
       syncRigProperties(
         configRef.current,
         loadedImageRef.current,
         true,
         robloxImagesRef.current,
         robloxMeshesRef.current,
-        robloxBodyBundleRef.current
+        robloxBodyBundleRef.current,
+        robloxObjModelRef.current
       );
+      didInitialRigSyncRef.current = true;
 
-      // Post-processing pipeline with optimized clipped + downscaled GTAO ambient occlusion
+      // Post-processing pipeline
       const initW = Math.max(1, mount.clientWidth);
       const initH = Math.max(1, mount.clientHeight);
       const pr = renderer.getPixelRatio();
@@ -910,9 +1201,12 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       const gtaoPass = new GTAOPass(scene, camera, aoW, aoH);
       gtaoPass.output = GTAOPass.OUTPUT.Default;
       gtaoPass.blendIntensity = 0.85;
-      gtaoPass.setSceneClipBox(
-        new THREE.Box3(new THREE.Vector3(-2.4, -0.1, -1.8), new THREE.Vector3(2.4, 5.8, 2.0))
+      gtaoPass.enabled = gameSettingsRef.current.ambientOcclusion;
+      const gtaoBox = new THREE.Box3(
+        new THREE.Vector3(-3.2, -0.2, -3.2),
+        new THREE.Vector3(3.2, 6.2, 3.2)
       );
+      gtaoPass.setSceneClipBox(gtaoBox);
       gtaoPass.updateGtaoMaterial({
         radius: 0.36,
         distanceExponent: 1.6,
@@ -932,6 +1226,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         samples: isSoftwareGl ? 6 : 10,
       });
       composer.addPass(gtaoPass);
+      gtaoPassRef.current = gtaoPass;
 
       const outputPass = new OutputPass();
       composer.addPass(outputPass);
@@ -957,18 +1252,10 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
       const getHitTargets = (activeRig: AvatarRigHandles) => {
         const targets: THREE.Object3D[] = [];
-        if (activeRig.leftProp.anchorGroup.visible) {
-          targets.push(activeRig.leftProp.hitProxy);
-        }
-        if (activeRig.rightProp.anchorGroup.visible) {
-          targets.push(activeRig.rightProp.hitProxy);
-        }
-        if (activeRig.assLeft.anchorGroup.visible) {
-          targets.push(activeRig.assLeft.hitProxy);
-        }
-        if (activeRig.assRight.anchorGroup.visible) {
-          targets.push(activeRig.assRight.hitProxy);
-        }
+        if (activeRig.leftProp.anchorGroup.visible) targets.push(activeRig.leftProp.hitProxy);
+        if (activeRig.rightProp.anchorGroup.visible) targets.push(activeRig.rightProp.hitProxy);
+        if (activeRig.assLeft.anchorGroup.visible) targets.push(activeRig.assLeft.hitProxy);
+        if (activeRig.assRight.anchorGroup.visible) targets.push(activeRig.assRight.hitProxy);
         if (activeRig.cucumberProp.anchorGroup.visible) {
           targets.push(
             activeRig.cucumberProp.bulgeGroup.visible
@@ -995,6 +1282,15 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           activeDragSide = hitSide;
           lastPointerX = e.clientX;
           lastPointerY = e.clientY;
+          const tapState = physicsRef.current[hitSide];
+          const isAssTap = hitSide === 'assLeft' || hitSide === 'assRight';
+          const jTap = Math.max(
+            0.6,
+            isAssTap ? configRef.current.assJiggle : configRef.current.jiggle
+          );
+          tapState.velY += 1.45 * jTap;
+          tapState.velZ += (isAssTap ? 0.9 : -0.8) * jTap;
+          tapState.omegaX += (isAssTap ? -4.2 : 4.2) * jTap;
           controls.enabled = false;
           renderer.domElement.style.cursor = 'grabbing';
           try {
@@ -1017,7 +1313,10 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
           const state = physicsRef.current[activeDragSide];
           const isAssDrag = activeDragSide === 'assLeft' || activeDragSide === 'assRight';
-          const j = Math.max(0.5, isAssDrag ? configRef.current.assJiggle : configRef.current.jiggle);
+          const j = Math.max(
+            0.5,
+            isAssDrag ? configRef.current.assJiggle : configRef.current.jiggle
+          );
           state.omegaZ += dx * 0.38 * j;
           state.omegaX += dy * 0.38 * j;
           state.omegaY += dx * 0.2 * j;
@@ -1077,11 +1376,14 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       let disposed = false;
       let simTime = 0;
       let prevTime = performance.now();
+      let lastRenderTime = prevTime;
+      let statsFrames = 0;
+      let statsLastUpdate = prevTime;
+
       let prevTorsoY = 3.0;
       let prevTorsoX = 0;
       let prevTorsoVelY = 0;
       let prevTorsoVelX = 0;
-
       let prevTorsoPitch = 0;
       let prevTorsoPitchVel = 0;
 
@@ -1093,50 +1395,38 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         accelPitch: number,
         torsoYawVel: number,
         cfg: StudioConfig,
-        sideFactor: number = 1.0,
+        sideFactor = 1.0,
         jiggleOverride?: number,
-        isGlute: boolean = false
+        isGlute = false
       ) => {
         const j = jiggleOverride ?? cfg.jiggle;
         const scale = isGlute ? (cfg.assScale ?? 1.0) : (cfg.scale ?? 1.0);
         const sag = isGlute ? (cfg.assSag ?? 0) : (cfg.sag ?? 0);
         const grav = cfg.gravity ?? 1.0;
 
-        // Physical mass scaling nonlinearly with volume (scale^2.2)
         const mass = (isGlute ? 0.38 : 0.44) * Math.pow(Math.max(0.35, scale), 2.2);
-
-        // Biological tissue resonant frequency (~3.6 - 4.2 Hz)
-        const freqHz = isGlute ? 4.2 : 3.8;
+        const freqHz = isGlute ? 3.0 : 2.5;
         const omega0 = 2 * Math.PI * freqHz;
-        const kLinear = mass * omega0 * omega0 * (0.8 + 0.4 * (1 / Math.max(0.5, j)));
-
-        // Calibrated critical damping for smooth settling without jitter (zeta ~ 0.36 .. 0.45)
-        const zeta = THREE.MathUtils.clamp(0.36 + cfg.damping * 0.28, 0.25, 0.75);
+        const kLinear = mass * omega0 * omega0 * (0.72 + 0.36 * (1 / Math.max(0.5, j)));
+        const zeta = THREE.MathUtils.clamp(0.18 + cfg.damping * 0.18, 0.14, 0.46);
         const cLinear = 2 * zeta * Math.sqrt(mass * kLinear);
 
-        // Resting downward gravity sag (equilibrium droop when stationary)
         const restSag = (0.038 * grav + 0.028 * sag) * scale;
+        const deltaSagY = state.dispY - -restSag;
 
-        // Displacement relative to resting sag position
-        const deltaSagY = state.dispY - (-restSag);
-
-        // Asymmetric vertical elasticity: upward compression against ribcage is strain-hardened; downward stretch is soft elastic
         const kAsymmetricY =
           deltaSagY > 0
-            ? kLinear * (1 + 2.4 * Math.min(2.0, deltaSagY / Math.max(0.04, scale)))
-            : kLinear * (1 - 0.32 * Math.min(1.0, Math.abs(deltaSagY) / Math.max(0.04, scale)));
+            ? kLinear * (1 + 1.8 * Math.min(2.0, deltaSagY / Math.max(0.04, scale)))
+            : kLinear * (1 - 0.36 * Math.min(1.0, Math.abs(deltaSagY) / Math.max(0.04, scale)));
 
-        // Inertial and spring forces
-        const forceX = -kLinear * state.dispX - accelX * (mass * 0.65 * j);
-        const forceY = -kAsymmetricY * deltaSagY - accelY * (mass * 0.85 * j);
-        const forceZ = -kLinear * 1.15 * state.dispZ - accelPitch * (mass * 0.55 * j);
+        const forceX = -kLinear * state.dispX - accelX * (mass * 1.25 * j);
+        const forceY = -kAsymmetricY * deltaSagY - accelY * (mass * 1.55 * j);
+        const forceZ = -kLinear * 1.1 * state.dispZ - accelPitch * (mass * 0.95 * j);
 
-        // Accelerations
         const aX = (forceX - cLinear * state.velX) / mass;
         const aY = (forceY - cLinear * state.velY) / mass;
         const aZ = (forceZ - cLinear * state.velZ) / mass;
 
-        // Integration
         state.velX += aX * dt;
         state.velY += aY * dt;
         state.velZ += aZ * dt;
@@ -1145,14 +1435,13 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         state.dispY += state.velY * dt;
         state.dispZ += state.velZ * dt;
 
-        // Rotational secondary tilt dynamics (pitch, roll, yaw coupling)
-        const rotInertia = mass * 0.08;
-        const rotK = rotInertia * Math.pow(2 * Math.PI * 3.4, 2);
+        const rotInertia = mass * 0.075;
+        const rotK = rotInertia * Math.pow(2 * Math.PI * 2.4, 2);
         const rotDamp = 2 * zeta * Math.sqrt(rotInertia * rotK);
 
-        const torqueX = -rotK * state.thetaX - accelY * (0.35 * j) - accelPitch * (0.28 * j);
-        const torqueZ = -rotK * state.thetaZ - accelX * (0.42 * j * sideFactor);
-        const torqueY = -(rotK * 0.6) * state.twistY - torsoYawVel * (0.32 * j);
+        const torqueX = -rotK * state.thetaX - accelY * (0.58 * j) - accelPitch * (0.45 * j);
+        const torqueZ = -rotK * state.thetaZ - accelX * (0.64 * j * sideFactor);
+        const torqueY = -(rotK * 0.6) * state.twistY - torsoYawVel * (0.42 * j);
 
         state.omegaX += ((torqueX - rotDamp * state.omegaX) / rotInertia) * dt;
         state.omegaZ += ((torqueZ - rotDamp * state.omegaZ) / rotInertia) * dt;
@@ -1162,8 +1451,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         state.thetaZ += state.omegaZ * dt;
         state.twistY += state.omegaY * dt;
 
-        // Dynamic limits
-        const maxDisp = (0.16 + 0.14 * j) * scale;
+        const maxDisp = Math.min(0.28, 0.14 + 0.09 * j) * scale;
         const dispMag = Math.hypot(state.dispX, state.dispY + restSag, state.dispZ);
         if (dispMag > maxDisp && dispMag > 1e-5) {
           const ratio = maxDisp / dispMag;
@@ -1184,6 +1472,11 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           state.omegaX *= 0.6;
           state.omegaZ *= 0.6;
         }
+
+        if (isGlute && state.dispZ > 0.01 * scale) {
+          state.dispZ = 0.01 * scale;
+          if (state.velZ > 0) state.velZ *= -0.35;
+        }
       };
 
       const stepCucumber = (
@@ -1201,7 +1494,8 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         const gScale = 20 * cfg.gravity + 14 * j;
         const damping = 0.85 + cfg.damping * 1.45;
 
-        const torqueX = -gScale * Math.sin(state.thetaX) - accelY * (0.72 * j) - accelPitch * (0.35 * j);
+        const torqueX =
+          -gScale * Math.sin(state.thetaX) - accelY * (0.72 * j) - accelPitch * (0.35 * j);
         const torqueZ = -gScale * Math.sin(state.thetaZ) - accelX * (0.78 * j);
         const torqueY = -(14 + 4 * j) * state.twistY - torsoYawVel * (0.95 * j);
 
@@ -1294,19 +1588,297 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         elbowBend: 0,
       };
 
+      const scheduleNext = () => {
+        if (isSoftwareGl) afterDraw(tick);
+        else frameId = requestAnimationFrame(tick);
+      };
+
       const tick = () => {
         if (disposed) return;
         const now = performance.now();
+        const gs = gameSettingsRef.current;
+
+        // Optional 30 FPS throttle when not software GL
+        if (!isSoftwareGl && gs.targetFps === 30 && now - lastRenderTime < 31) {
+          frameId = requestAnimationFrame(tick);
+          return;
+        }
+        lastRenderTime = now;
+
         const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
         prevTime = now;
         simTime += dt;
 
         const cfg = configRef.current;
         const rig = rigRef.current;
+        const pState = playerStateRef.current;
 
-        // Smooth camera preset damping
+        // 1. Live World Sky & Weather Atmosphere
+        const skyBase = SKY_PRESETS[gs.timeOfDay] ?? SKY_PRESETS.day;
+        let dayFactor = skyBase.dayFactor;
+        let isNight = skyBase.isNight;
+
+        if (gs.dayNightCycle) {
+          const cycleAngle = (simTime * 0.08) % (Math.PI * 2);
+          dayFactor = THREE.MathUtils.clamp(0.5 + 0.5 * Math.sin(cycleAngle), 0, 1);
+          isNight = dayFactor < 0.25;
+          _skyColor
+            .setHex(0x0f172a)
+            .lerp(new THREE.Color(0xfde2c8), THREE.MathUtils.clamp(dayFactor * 1.8, 0, 1))
+            .lerp(new THREE.Color(0xcbe4f9), THREE.MathUtils.clamp((dayFactor - 0.35) * 1.6, 0, 1));
+          _hemiSky.setHex(0x3b4d7a).lerp(new THREE.Color(0xe0f2fe), dayFactor);
+          _hemiGround.setHex(0x0f172a).lerp(new THREE.Color(0x64748b), dayFactor);
+          _keyColor.setHex(0x93c5fd).lerp(new THREE.Color(0xfff9eb), dayFactor);
+          _rimColor.setHex(0x818cf8).lerp(new THREE.Color(0xbfdbfe), dayFactor);
+          hemi.intensity = THREE.MathUtils.lerp(0.55, 0.88, dayFactor);
+          keyLight.intensity = THREE.MathUtils.lerp(0.8, 1.6, dayFactor);
+          rimLight.intensity = 0.65;
+        } else {
+          _skyColor.setHex(skyBase.sky);
+          _hemiSky.setHex(skyBase.hemiSky);
+          _hemiGround.setHex(skyBase.hemiGround);
+          _keyColor.setHex(skyBase.keyCol);
+          _rimColor.setHex(skyBase.rimCol);
+          hemi.intensity = skyBase.hemiInt;
+          keyLight.intensity = skyBase.keyInt;
+          rimLight.intensity = skyBase.rimInt;
+        }
+
+        // Weather tint & fog density
+        let targetFogDensity = 0.0075;
+        if (gs.weather === 'rain') {
+          _fogColor.copy(_skyColor).lerp(new THREE.Color(0x64748b), 0.45);
+          _skyColor.copy(_fogColor);
+          targetFogDensity = 0.015;
+          keyLight.intensity *= 0.72;
+        } else if (gs.weather === 'storm') {
+          _fogColor.copy(_skyColor).lerp(new THREE.Color(0x1e293b), 0.65);
+          _skyColor.copy(_fogColor);
+          targetFogDensity = 0.022;
+          const flash = Math.sin(simTime * 11.7) * Math.sin(simTime * 3.1) > 0.96 ? 1.8 : 0;
+          keyLight.intensity = keyLight.intensity * 0.55 + flash;
+        } else if (gs.weather === 'snow') {
+          _fogColor.copy(_skyColor).lerp(new THREE.Color(0xe2e8f0), 0.5);
+          _skyColor.copy(_fogColor);
+          targetFogDensity = 0.014;
+        } else if (gs.weather === 'fog') {
+          _fogColor.copy(_skyColor).lerp(new THREE.Color(0xcbd5e1), 0.62);
+          _skyColor.copy(_fogColor);
+          targetFogDensity = 0.032;
+        } else {
+          _fogColor.copy(_skyColor);
+        }
+
+        (scene.background as THREE.Color).copy(_skyColor);
+        sceneFog.color.copy(_fogColor);
+        sceneFog.density = cfg.showBaseplate ? targetFogDensity : 0.01;
+        hemi.color.copy(_hemiSky);
+        hemi.groundColor.copy(_hemiGround);
+        keyLight.color.copy(_keyColor);
+        rimLight.color.copy(_rimColor);
+
+        baseplate.updateAtmosphere(dayFactor, isNight, simTime);
+        baseplate.bouncePadLight.intensity = THREE.MathUtils.damp(
+          baseplate.bouncePadLight.intensity,
+          1.5,
+          4.5,
+          dt
+        );
+        updateWeatherAmbience(gs.weather, gs);
+
+        // Weather particle update around player XZ
+        const showWeatherParticles = gs.weatherEffects && cfg.showBaseplate;
+        const showRain = showWeatherParticles && (gs.weather === 'rain' || gs.weather === 'storm');
+        const showSnow = showWeatherParticles && gs.weather === 'snow';
+        rainLines.visible = showRain;
+        snowPoints.visible = showSnow;
+        weatherGroup.position.set(pState.pos.x, 0, pState.pos.z);
+
+        if (showRain) {
+          const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
+          const arr = posAttr.array as Float32Array;
+          const fallSpeed = gs.weather === 'storm' ? 34 : 24;
+          for (let i = 0; i < RAIN_COUNT; i++) {
+            const idx = i * 6;
+            arr[idx + 1] -= fallSpeed * dt;
+            arr[idx + 4] -= fallSpeed * dt;
+            if (arr[idx + 1] < 0) {
+              const ny = 18 + Math.random() * 4;
+              arr[idx + 1] = ny;
+              arr[idx + 4] = ny - 0.9;
+            }
+          }
+          posAttr.needsUpdate = true;
+        }
+        if (showSnow) {
+          const posAttr = snowGeo.getAttribute('position') as THREE.BufferAttribute;
+          const arr = posAttr.array as Float32Array;
+          for (let i = 0; i < SNOW_COUNT; i++) {
+            const idx = i * 3;
+            arr[idx + 1] -= 3.2 * dt;
+            arr[idx] += Math.sin(simTime * 1.4 + i) * 0.45 * dt;
+            if (arr[idx + 1] < 0) {
+              arr[idx + 1] = 18 + Math.random() * 4;
+            }
+          }
+          posAttr.needsUpdate = true;
+        }
+
+        // 2. Player Locomotion & Courtyard Collision Physics
+        let isMovingOnFoot = false;
+        const input = playerInputRef?.current;
+        if (input && input.resetSpawnTriggered) {
+          input.resetSpawnTriggered = false;
+          doRespawn();
+        }
+
+        const prevPlayerX = pState.pos.x;
+        const prevPlayerY = pState.pos.y;
+        const prevPlayerZ = pState.pos.z;
+
+        if (cfg.showBaseplate && input) {
+          const inputMag = Math.hypot(input.moveX, input.moveZ);
+          camera.getWorldDirection(_camFwd);
+          _camFwd.y = 0;
+          if (_camFwd.lengthSq() < 1e-5) _camFwd.set(0, 0, -1);
+          _camFwd.normalize();
+          _camRight.set(-_camFwd.z, 0, _camFwd.x);
+
+          if (inputMag > 0.03) {
+            isMovingOnFoot = true;
+            _moveVec
+              .set(0, 0, 0)
+              .addScaledVector(_camRight, input.moveX)
+              .addScaledVector(_camFwd, input.moveZ);
+            if (_moveVec.lengthSq() > 1e-5) _moveVec.normalize();
+
+            const speed =
+              gs.walkSpeed * (input.isSprinting ? gs.sprintMultiplier : 1.0) * Math.min(1, inputMag);
+            pState.moveSpeed = THREE.MathUtils.damp(pState.moveSpeed, speed, 14, dt);
+
+            const nextX = pState.pos.x + _moveVec.x * pState.moveSpeed * dt;
+            const nextZ = pState.pos.z + _moveVec.z * pState.moveSpeed * dt;
+            const [resolvedX, resolvedZ] = baseplate.resolveHorizontalCollision(
+              nextX,
+              nextZ,
+              pState.pos.y,
+              0.72
+            );
+
+            // Auto-jump over gentle curb / terrace steps when enabled
+            if (gs.autoJump && pState.isGrounded) {
+              const aheadTerrain = baseplate.getTerrainHeight(resolvedX, resolvedZ);
+              const heightDelta = aheadTerrain.height - pState.pos.y;
+              if (heightDelta > 0.45 && heightDelta <= 1.85) {
+                pState.velY = 12.2;
+                pState.isGrounded = false;
+                playJump(gs);
+              }
+            }
+
+            pState.pos.x = resolvedX;
+            pState.pos.z = resolvedZ;
+
+            const desiredYaw =
+              gs.shiftLock || input.shiftLock
+                ? Math.atan2(_camFwd.x, _camFwd.z)
+                : Math.atan2(_moveVec.x, _moveVec.z);
+            let diff = desiredYaw - pState.rotY;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            pState.rotY += diff * Math.min(1, 12 * dt);
+          } else {
+            pState.moveSpeed = THREE.MathUtils.damp(pState.moveSpeed, 0, 14, dt);
+            if (gs.shiftLock || input.shiftLock) {
+              const desiredYaw = Math.atan2(_camFwd.x, _camFwd.z);
+              let diff = desiredYaw - pState.rotY;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              pState.rotY += diff * Math.min(1, 10 * dt);
+            }
+          }
+
+          // Jump trigger
+          if (input.jumpTriggered) {
+            input.jumpTriggered = false;
+            if (pState.isGrounded) {
+              pState.velY = 14.5;
+              pState.isGrounded = false;
+              playJump(gs);
+              const j = Math.max(0.6, cfg.jiggle);
+              physicsRef.current.left.velY += 2.6 * j;
+              physicsRef.current.right.velY += 2.6 * j;
+            }
+          }
+
+          // Vertical gravity & ground landing
+          pState.velY -= 36.0 * dt;
+          pState.pos.y += pState.velY * dt;
+
+          const terrain = baseplate.getTerrainHeight(pState.pos.x, pState.pos.z);
+          if (pState.pos.y <= terrain.height) {
+            const impactSpeed = Math.abs(pState.velY);
+            pState.pos.y = terrain.height;
+
+            if (terrain.isBouncePad) {
+              pState.velY = 26.0;
+              pState.isGrounded = false;
+              baseplate.pulseBounce();
+              playJump(gs, true);
+              const j = Math.max(0.7, cfg.jiggle);
+              physicsRef.current.left.velY += 4.2 * j;
+              physicsRef.current.right.velY += 4.2 * j;
+              physicsRef.current.assLeft.velY += 3.8 * j;
+              physicsRef.current.assRight.velY += 3.8 * j;
+            } else {
+              if (!pState.isGrounded && impactSpeed > 7.5) {
+                playFootstep(terrain.surface, gs);
+              }
+              pState.velY = 0;
+              pState.isGrounded = true;
+            }
+          } else if (pState.pos.y > terrain.height + 0.08) {
+            pState.isGrounded = false;
+          }
+
+          if (pState.pos.y < -15) {
+            doRespawn();
+          }
+
+          // Footstep audio cadence & stride phase
+          if (isMovingOnFoot && pState.isGrounded) {
+            pState.stridePhase += pState.moveSpeed * dt * 0.72;
+            const stepIndex = Math.floor(pState.stridePhase / Math.PI);
+            if (stepIndex !== pState.lastStepIndex) {
+              pState.lastStepIndex = stepIndex;
+              playFootstep(terrain.surface, gs);
+            }
+          }
+        } else {
+          pState.pos.set(0, 0, 0);
+          pState.velY = 0;
+          pState.isGrounded = true;
+          pState.moveSpeed = 0;
+        }
+
+        // Translate camera & OrbitControls along player movement delta
+        _deltaPos.set(
+          pState.pos.x - prevPlayerX,
+          pState.pos.y - prevPlayerY,
+          pState.pos.z - prevPlayerZ
+        );
+        if (_deltaPos.lengthSq() > 1e-8) {
+          camera.position.add(_deltaPos);
+          controls.target.add(_deltaPos);
+        }
+
+        // Sync OrbitControls responsiveness & zoom limits from GameSettings
+        controls.maxDistance = gs.cameraDistance;
+        controls.rotateSpeed = gs.cameraSensitivity;
+
+        // Smooth camera preset damping (relative to playerStateRef.current.pos)
         if (camTransitionActiveRef.current) {
-          const targets = getCameraPresetTargets(cfg.cameraPreset);
+          const targets = getCameraPresetTargets(cfg.cameraPreset, pState.pos);
           _camTargetPos.set(...targets.pos);
           _camLookTarget.set(...targets.look);
           const alpha = 1 - Math.exp(-6.5 * dt);
@@ -1321,7 +1893,50 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         }
         controls.update();
 
+        // Keep directional shadow frustum & GTAO clip box centered on the player
+        keyLight.target.position.copy(pState.pos);
+        keyLight.position.set(
+          pState.pos.x + skyBase.sunPos[0],
+          pState.pos.y + skyBase.sunPos[1],
+          pState.pos.z + skyBase.sunPos[2]
+        );
+        gtaoBox.min.set(pState.pos.x - 3.2, pState.pos.y - 0.3, pState.pos.z - 3.2);
+        gtaoBox.max.set(pState.pos.x + 3.2, pState.pos.y + 6.2, pState.pos.z + 3.2);
+        gtaoPass.setSceneClipBox(gtaoBox);
+
+        // Animate NPC park visitors
+        npcBundle.group.visible = cfg.showBaseplate && gs.showOtherPlayers;
+        if (npcBundle.group.visible) {
+          for (const npc of npcBundle.visitors) {
+            const angle = simTime * npc.speed + npc.phaseOffset;
+            const nx = npc.homePos.x + Math.cos(angle) * npc.walkRadius;
+            const nz = npc.homePos.z + Math.sin(angle) * npc.walkRadius;
+            const dx = -Math.sin(angle);
+            const dz = Math.cos(angle);
+            const ground = baseplate.getTerrainHeight(nx, nz);
+            npc.group.position.set(nx, ground.height, nz);
+            npc.group.rotation.y = Math.atan2(dx, dz);
+            const stride = Math.sin(simTime * 4.8 + npc.phaseOffset);
+            npc.leftHip.rotation.x = stride * 0.45;
+            npc.rightHip.rotation.x = -stride * 0.45;
+            npc.leftShoulder.rotation.x = -stride * 0.36;
+            npc.rightShoulder.rotation.x = stride * 0.36;
+            npc.headGroup.rotation.y = Math.sin(simTime * 0.9 + npc.phaseOffset) * 0.18;
+            npc.nametag.sprite.visible = gs.showNametags;
+          }
+        }
+
+        // Update player overhead nametag
+        if (playerNametagRef.current) {
+          const subtitle = gs.showTagInWorld ? `${gs.identityTag} · ${gs.styleBadge}` : '';
+          playerNametagRef.current.update(gs.displayName || 'Player', subtitle, '#ec4899');
+          playerNametagRef.current.sprite.visible = cfg.showBaseplate && gs.showNametags;
+        }
+
         if (rig) {
+          rig.root.position.copy(pState.pos);
+          rig.root.rotation.y = pState.rotY;
+
           // Character motion kinematics
           let bodyY = 0;
           let torsoSwayX = 0;
@@ -1346,11 +1961,94 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           let strapTouchPulse = 0;
           let hairTuckPulse = 0;
 
-          if (cfg.motionMode === 'idle') {
-            bodyY = Math.sin(simTime * 2.1) * 0.03;
-            torsoPitch = Math.sin(simTime * 2.1) * 0.015;
-            armSwingL = Math.sin(simTime * 2.1) * 0.05;
-            armSwingR = Math.sin(simTime * 2.1) * 0.05;
+          if (cfg.showBaseplate && !pState.isGrounded) {
+            // Mid-air jump pose
+            const rise = THREE.MathUtils.clamp(pState.velY / 14, -0.6, 1.0);
+            torsoPitch = -rise * 0.08;
+            armSwingL = 0.65 + rise * 0.45;
+            armSwingR = -0.65 - rise * 0.45;
+            armRaiseOutL = 0.32;
+            armRaiseOutR = 0.32;
+            legSwing = 0.25 * rise;
+            if (cfg.rigType === 'r15') {
+              kneeBendL = 0.48;
+              kneeBendR = 0.28;
+              elbowBendL = -0.42;
+              elbowBendR = -0.42;
+            }
+          } else if (cfg.showBaseplate && isMovingOnFoot) {
+            // Walk style gait selection when moving through the park
+            const p = pState.stridePhase;
+            const isFast = pState.moveSpeed > gs.walkSpeed * 1.25;
+            const style = gs.walkStyle;
+
+            if (style === 'walk1') {
+              // Runway
+              bodyY = Math.abs(Math.sin(p)) * (isFast ? 0.22 : 0.14);
+              torsoSwayX = Math.sin(p) * 0.12;
+              torsoYaw = Math.sin(p) * 0.18;
+              torsoPitch = isFast ? 0.12 : 0.04;
+              legSwing = Math.sin(p) * (isFast ? 0.85 : 0.58);
+              armSwingL = Math.sin(p) * 0.42;
+              armSwingR = Math.sin(p) * 0.42;
+              armRaiseOutL = 0.12;
+              armRaiseOutR = 0.12;
+            } else if (style === 'walk2') {
+              // Athletic
+              bodyY = Math.abs(Math.sin(p)) * (isFast ? 0.26 : 0.16);
+              torsoSwayX = Math.sin(p) * 0.06;
+              torsoYaw = Math.sin(p) * 0.14;
+              torsoPitch = isFast ? 0.2 : 0.1;
+              legSwing = Math.sin(p) * (isFast ? 0.94 : 0.68);
+              armSwingL = Math.sin(p) * 0.85;
+              armSwingR = Math.sin(p) * 0.85;
+              elbowBendL = cfg.rigType === 'r15' ? -0.78 : 0;
+              elbowBendR = elbowBendL;
+            } else if (style === 'walk3') {
+              // Relaxed stroll
+              bodyY = Math.abs(Math.sin(p)) * 0.09;
+              torsoSwayX = Math.sin(p) * 0.05;
+              torsoYaw = Math.sin(p) * 0.07;
+              torsoPitch = 0.03;
+              legSwing = Math.sin(p) * (isFast ? 0.72 : 0.46);
+              armSwingL = Math.sin(p) * 0.34;
+              armSwingR = Math.sin(p) * 0.34;
+              headRoll = Math.sin(p) * 0.04;
+            } else if (style === 'walk4') {
+              // Energetic strut
+              bodyY = Math.abs(Math.sin(p)) * (isFast ? 0.3 : 0.2);
+              torsoSwayX = Math.sin(p) * 0.1;
+              torsoYaw = Math.sin(p) * 0.16;
+              torsoPitch = isFast ? 0.14 : 0.07;
+              legSwing = Math.sin(p) * (isFast ? 0.92 : 0.65);
+              armSwingL = Math.sin(p) * 0.75;
+              armSwingR = Math.sin(p) * 0.75;
+              armRaiseOutL = 0.18;
+              armRaiseOutR = 0.18;
+            } else {
+              // Classic
+              bodyY = Math.abs(Math.sin(p)) * (isFast ? 0.24 : 0.14);
+              torsoSwayX = Math.sin(p) * (isFast ? 0.1 : 0.07);
+              torsoYaw = Math.sin(p) * (isFast ? 0.14 : 0.09);
+              torsoPitch = isFast ? 0.14 : 0.06;
+              legSwing = Math.sin(p) * (isFast ? 0.88 : 0.56);
+              armSwingL = Math.sin(p) * (isFast ? 0.8 : 0.48);
+              armSwingR = Math.sin(p) * (isFast ? 0.8 : 0.48);
+              if (cfg.rigType === 'r15' && isFast) {
+                elbowBendL = -0.58;
+                elbowBendR = -0.58;
+              }
+            }
+            if (cfg.rigType === 'r15') {
+              kneeBendL = Math.max(0, -Math.cos(p)) * (isFast ? 0.88 : 0.55);
+              kneeBendR = Math.max(0, Math.cos(p)) * (isFast ? 0.88 : 0.55);
+            }
+          } else if (cfg.motionMode === 'idle') {
+            bodyY = Math.sin(simTime * 2.1) * 0.042;
+            torsoSwayX = Math.sin(simTime * 1.15) * 0.022;
+            torsoPitch = Math.sin(simTime * 2.1) * 0.024;
+            armSwingL = Math.sin(simTime * 2.1) * 0.055;
+            armSwingR = Math.sin(simTime * 2.1) * 0.055;
 
             let behavior = cfg.idleBehavior;
             let phaseT = simTime;
@@ -1455,7 +2153,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
                 kneeBendR = liftAmt * 0.08;
               }
             } else if (behavior === 'adjustHem') {
-              // Tug & smooth skirt/hoodie hem with both hands
               const tug = Math.max(0, Math.sin(phaseT * 4.4)) * smoothEnv;
               torsoPitch = 0.09 * smoothEnv + tug * 0.03;
               headPitch = 0.16 * smoothEnv;
@@ -1468,7 +2165,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               elbowBendR = -(0.56 + tug * 0.22) * smoothEnv;
               clothTugPulse = tug;
             } else if (behavior === 'pullSleeves') {
-              // Reach across to tug & straighten opposite sleeve cuff / arm warmer
               const pull = (0.5 + 0.5 * Math.sin(phaseT * 4.2)) * smoothEnv;
               torsoYaw = 0.12 * smoothEnv;
               headYaw = 0.22 * smoothEnv;
@@ -1482,7 +2178,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               elbowBendR = -(0.88 + pull * 0.22) * smoothEnv;
               sleeveFiddlePulse = pull;
             } else if (behavior === 'adjustStrap') {
-              // Fiddle with collar / choker / hoodie drawstrings near upper chest
               const fiddle = (0.5 + 0.5 * Math.sin(phaseT * 4.0)) * smoothEnv;
               headPitch = 0.1 * smoothEnv;
               headYaw = 0.14 * smoothEnv;
@@ -1494,7 +2189,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               armSwingR = -0.14 * smoothEnv;
               strapTouchPulse = fiddle;
             } else if (behavior === 'tuckHair') {
-              // Tuck hair / adjust hair bows or cat-ear headband gently
               const pat = (0.5 + 0.5 * Math.sin(phaseT * 3.6)) * smoothEnv;
               headRoll = -0.16 * smoothEnv;
               headYaw = -0.18 * smoothEnv;
@@ -1503,7 +2197,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               elbowBendR = -(1.28 + pat * 0.16) * smoothEnv;
               hairTuckPulse = pat;
             } else if (behavior === 'checkSocks') {
-              // Lift foot slightly & smooth thigh-highs / leg warmers
               const smoothWave = Math.sin(phaseT * 2.2) * 0.5 + 0.5;
               const e = Math.pow(smoothWave, 0.8);
               torsoPitch = 0.18 * e;
@@ -1518,7 +2211,6 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               elbowBendR = -0.45 * e;
             }
 
-            // Cucumber idle animation behaviors (subtly damped when swapped to clothed bulge)
             if (cfg.showCucumber && cfg.cucumberIdleMode !== 'still') {
               const bulgeDamp = isCucumberBulgeActive(cfg) ? 0.25 : 1.0;
               const j = Math.max(0.55, cfg.jiggle) * bulgeDamp;
@@ -1592,7 +2284,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           } else if (cfg.motionMode === 'bounce') {
             const p = simTime * 4.4;
             const hop = Math.max(0, Math.sin(p));
-            bodyY = Math.pow(hop, 0.72) * 0.78;
+            bodyY = (hop > 0 ? hop * (1.42 - 0.42 * hop) : 0) * 0.78;
             torsoPitch = Math.cos(p) * 0.12;
             armSwingL = -hop * 0.45;
             armSwingR = hop * 0.45;
@@ -1616,19 +2308,64 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             const target = computeRandomPose(cfg.poseSeed, cfg.rigType === 'r15');
             const lambda = 9.0;
             poseBlend.bodyY = THREE.MathUtils.damp(poseBlend.bodyY, target.bodyY, lambda, dt);
-            poseBlend.torsoSwayX = THREE.MathUtils.damp(poseBlend.torsoSwayX, target.torsoSwayX, lambda, dt);
+            poseBlend.torsoSwayX = THREE.MathUtils.damp(
+              poseBlend.torsoSwayX,
+              target.torsoSwayX,
+              lambda,
+              dt
+            );
             poseBlend.torsoYaw = THREE.MathUtils.damp(poseBlend.torsoYaw, target.torsoYaw, lambda, dt);
-            poseBlend.torsoPitch = THREE.MathUtils.damp(poseBlend.torsoPitch, target.torsoPitch, lambda, dt);
-            poseBlend.headPitch = THREE.MathUtils.damp(poseBlend.headPitch, target.headPitch, lambda, dt);
+            poseBlend.torsoPitch = THREE.MathUtils.damp(
+              poseBlend.torsoPitch,
+              target.torsoPitch,
+              lambda,
+              dt
+            );
+            poseBlend.headPitch = THREE.MathUtils.damp(
+              poseBlend.headPitch,
+              target.headPitch,
+              lambda,
+              dt
+            );
             poseBlend.headYaw = THREE.MathUtils.damp(poseBlend.headYaw, target.headYaw, lambda, dt);
             poseBlend.headRoll = THREE.MathUtils.damp(poseBlend.headRoll, target.headRoll, lambda, dt);
             poseBlend.legSwing = THREE.MathUtils.damp(poseBlend.legSwing, target.legSwing, lambda, dt);
-            poseBlend.armSwingL = THREE.MathUtils.damp(poseBlend.armSwingL, target.armSwingL, lambda, dt);
-            poseBlend.armSwingR = THREE.MathUtils.damp(poseBlend.armSwingR, target.armSwingR, lambda, dt);
-            poseBlend.armRaiseOut = THREE.MathUtils.damp(poseBlend.armRaiseOut, target.armRaiseOut, lambda, dt);
-            poseBlend.kneeBendL = THREE.MathUtils.damp(poseBlend.kneeBendL, target.kneeBendL, lambda, dt);
-            poseBlend.kneeBendR = THREE.MathUtils.damp(poseBlend.kneeBendR, target.kneeBendR, lambda, dt);
-            poseBlend.elbowBend = THREE.MathUtils.damp(poseBlend.elbowBend, target.elbowBend, lambda, dt);
+            poseBlend.armSwingL = THREE.MathUtils.damp(
+              poseBlend.armSwingL,
+              target.armSwingL,
+              lambda,
+              dt
+            );
+            poseBlend.armSwingR = THREE.MathUtils.damp(
+              poseBlend.armSwingR,
+              target.armSwingR,
+              lambda,
+              dt
+            );
+            poseBlend.armRaiseOut = THREE.MathUtils.damp(
+              poseBlend.armRaiseOut,
+              target.armRaiseOut,
+              lambda,
+              dt
+            );
+            poseBlend.kneeBendL = THREE.MathUtils.damp(
+              poseBlend.kneeBendL,
+              target.kneeBendL,
+              lambda,
+              dt
+            );
+            poseBlend.kneeBendR = THREE.MathUtils.damp(
+              poseBlend.kneeBendR,
+              target.kneeBendR,
+              lambda,
+              dt
+            );
+            poseBlend.elbowBend = THREE.MathUtils.damp(
+              poseBlend.elbowBend,
+              target.elbowBend,
+              lambda,
+              dt
+            );
 
             const breathe = Math.sin(simTime * 2.1) * 0.015;
             bodyY = poseBlend.bodyY + breathe;
@@ -1664,7 +2401,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           rig.rightKnee.rotation.x = kneeBendR;
 
           rig.leftShoulder.rotation.set(
-            rig.hasGear && cfg.motionMode === 'idle' && cfg.idleBehavior !== 'stretch'
+            rig.hasGear && !isMovingOnFoot && cfg.motionMode === 'idle' && cfg.idleBehavior !== 'stretch'
               ? -Math.max(0.55, armSwingL + 0.55)
               : -armSwingL,
             shoulderYawL,
@@ -1674,12 +2411,21 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           rig.leftElbow.rotation.x = elbowBendL;
           rig.rightElbow.rotation.x = elbowBendR;
 
-          // Keep contact shadow anchored & subtly scaled by jump height
-          const shadowScale = THREE.MathUtils.clamp(1 - bodyY * 0.35, 0.65, 1.0);
+          // Keep contact shadow anchored to current terrain underneath player
+          const curTerrain = cfg.showBaseplate
+            ? baseplate.getTerrainHeight(pState.pos.x, pState.pos.z).height
+            : 0;
+          const heightAboveGround = Math.max(0, pState.pos.y - curTerrain);
+          contactShadow.position.set(pState.pos.x, curTerrain + 0.015, pState.pos.z);
+          const shadowScale = THREE.MathUtils.clamp(
+            1 - (bodyY + heightAboveGround) * 0.12,
+            0.45,
+            1.0
+          );
           contactShadow.scale.set(shadowScale, shadowScale, 1);
 
-          // Compute torso linear & pitch acceleration for center jiggle coupling
-          const worldTorsoY = rig.propBounds.worldTorsoY + bodyY;
+          // Torso linear + vertical locomotion acceleration for soft-body jiggle coupling
+          const worldTorsoY = rig.propBounds.worldTorsoY + pState.pos.y + bodyY;
           const velY = (worldTorsoY - prevTorsoY) / dt;
           const velX = (torsoSwayX - prevTorsoX) / dt;
           const pitchVel = (torsoPitch - prevTorsoPitch) / dt;
@@ -1693,14 +2439,31 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           prevTorsoVelX = velX;
           prevTorsoPitchVel = pitchVel;
 
+          const clampedAccelX = Math.tanh(accelX / 42) * 42;
+          const clampedAccelY = Math.tanh(accelY / 42) * 42;
+          const clampedAccelPitch = Math.tanh(accelPitch / 42) * 42;
+          const idleTissueWave =
+            !isMovingOnFoot && cfg.motionMode === 'idle'
+              ? Math.sin(simTime * 2.1) * 2.2 * cfg.jiggle
+              : 0;
+
           const yawVel = torsoYaw * 2.5;
-          stepSoftBodyTissue(physicsRef.current.left, dt, accelX, accelY, accelPitch, yawVel, cfg, -1.0);
+          stepSoftBodyTissue(
+            physicsRef.current.left,
+            dt,
+            clampedAccelX,
+            clampedAccelY + idleTissueWave,
+            clampedAccelPitch,
+            yawVel,
+            cfg,
+            -1.0
+          );
           stepSoftBodyTissue(
             physicsRef.current.right,
             dt,
-            accelX,
-            accelY * 1.05,
-            accelPitch,
+            clampedAccelX,
+            (clampedAccelY + idleTissueWave) * 1.05,
+            clampedAccelPitch,
             -yawVel,
             cfg,
             1.0
@@ -1718,9 +2481,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           stepSoftBodyTissue(
             physicsRef.current.assLeft,
             dt,
-            accelX,
-            accelY,
-            -accelPitch * 0.9,
+            clampedAccelX,
+            clampedAccelY,
+            -clampedAccelPitch * 0.9,
             -yawVel * 0.85,
             cfg,
             -1.0,
@@ -1730,9 +2493,9 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
           stepSoftBodyTissue(
             physicsRef.current.assRight,
             dt,
-            accelX,
-            accelY * 1.05,
-            -accelPitch * 0.9,
+            clampedAccelX,
+            clampedAccelY * 1.05,
+            -clampedAccelPitch * 0.9,
             yawVel * 0.85,
             cfg,
             1.0,
@@ -1750,7 +2513,10 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             swingGroup.position.set(st.dispX, st.dispY, st.dispZ);
             swingGroup.rotation.set(st.thetaX, st.twistY, st.thetaZ);
             const stretchY = THREE.MathUtils.clamp(
-              1 + (st.velY * 0.024 - st.dispY * 0.45) * Math.min(1.8, jiggleFactor) * stretchAmount,
+              1 +
+                (st.velY * 0.024 - st.dispY * 0.45) *
+                  Math.min(1.8, jiggleFactor) *
+                  stretchAmount,
               0.84,
               1.18
             );
@@ -1795,19 +2561,22 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             isCucumberBulgeActive(cfg) ? 0.22 : 0.45
           );
 
-          // Compute hydrostatic squash & stretch for soft-body tissue
           const restSagL = (0.038 * cfg.gravity + 0.028 * cfg.sag) * cfg.scale;
           const squashYL = THREE.MathUtils.clamp(
-            1 + (physicsRef.current.left.velY * 0.016 + (physicsRef.current.left.dispY + restSagL) * 0.38),
-            0.84,
-            1.18
+            1 +
+              (physicsRef.current.left.velY * 0.02 +
+                (physicsRef.current.left.dispY + restSagL) * 0.45),
+            0.86,
+            1.14
           );
           const squashXZL = 1 / Math.sqrt(squashYL);
 
           const squashYR = THREE.MathUtils.clamp(
-            1 + (physicsRef.current.right.velY * 0.016 + (physicsRef.current.right.dispY + restSagL) * 0.38),
-            0.84,
-            1.18
+            1 +
+              (physicsRef.current.right.velY * 0.02 +
+                (physicsRef.current.right.dispY + restSagL) * 0.45),
+            0.86,
+            1.14
           );
           const squashXZR = 1 / Math.sqrt(squashYR);
 
@@ -1838,13 +2607,18 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
               breatheAmt,
               chestScale: cfg.scale,
               showChest: cfg.showChest,
+              chestPeakX: 0.38 + cfg.offsetX * 0.14,
+              chestPeakY: -0.06 + cfg.offsetY * 0.2,
               showAss: cfg.showAss,
               assScale: cfg.assScale,
+              assPeakX: 0.39 + cfg.assOffsetX * 0.15,
+              assPeakY: -0.68 + cfg.assOffsetY * 0.15,
             });
           }
 
-          const clothSpeed =
-            cfg.motionMode === 'sprint'
+          const clothSpeed = isMovingOnFoot
+            ? Math.min(4.6, pState.moveSpeed * 0.28)
+            : cfg.motionMode === 'sprint'
               ? 4.2
               : cfg.motionMode === 'walk'
                 ? 2.2
@@ -1868,7 +2642,11 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
             strapTouchPulse,
             hairTuckPulse,
             bulgeTentOffset: isCucumberBulgeActive(cfg)
-              ? THREE.MathUtils.clamp(0.08 * cfg.cucumberScale * cfg.cucumberThickness, 0.05, 0.16)
+              ? THREE.MathUtils.clamp(
+                  0.08 * cfg.cucumberScale * cfg.cucumberThickness,
+                  0.05,
+                  0.16
+                )
               : 0,
             assTentOffset: cfg.showAss
               ? THREE.MathUtils.clamp(
@@ -1884,8 +2662,20 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
         composer.render();
 
-        if (isSoftwareGl) afterDraw(tick);
-        else frameId = requestAnimationFrame(tick);
+        // Update FPS / coordinates HUD every 350ms if listener registered
+        statsFrames++;
+        if (now - statsLastUpdate >= 350) {
+          const fps = Math.round((statsFrames * 1000) / (now - statsLastUpdate));
+          statsFrames = 0;
+          statsLastUpdate = now;
+          onStatsUpdateRef.current?.(fps, {
+            x: pState.pos.x,
+            y: pState.pos.y,
+            z: pState.pos.z,
+          });
+        }
+
+        scheduleNext();
       };
 
       frameId = requestAnimationFrame(tick);
@@ -1909,13 +2699,31 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         outputPass.dispose();
         composer.dispose();
         if (rigRef.current) {
+          if (playerNametagRef.current) {
+            rigRef.current.root.remove(playerNametagRef.current.sprite);
+          }
           rigRef.current.dispose();
           rigRef.current = null;
+        }
+        if (playerNametagRef.current) {
+          playerNametagRef.current.dispose();
+          playerNametagRef.current = null;
         }
         if (texturesRef.current) {
           texturesRef.current.dispose();
           texturesRef.current = null;
         }
+        if (baseplateRef.current) {
+          scene.remove(baseplateRef.current.group);
+          baseplateRef.current.dispose();
+          baseplateRef.current = null;
+        }
+        npcBundle.dispose();
+        rainGeo.dispose();
+        rainMat.dispose();
+        snowGeo.dispose();
+        snowMat.dispose();
+        disposeAudioEngine();
         envTex.dispose();
         shadowTex.dispose();
         stageGroup.traverse((obj) => {
@@ -1942,8 +2750,76 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
       }
     }, [config.cameraPreset]);
 
+    // React to Baseplate visibility & theme changes
+    useEffect(() => {
+      if (baseplateRef.current && stageGroupRef.current) {
+        baseplateRef.current.group.visible = config.showBaseplate;
+        stageGroupRef.current.visible = !config.showBaseplate;
+        if (!config.showBaseplate) {
+          playerStateRef.current.pos.set(0, 0, 0);
+        } else if (playerStateRef.current.pos.lengthSq() < 0.01) {
+          playerStateRef.current.pos.set(0, 0.1, 0);
+        }
+      }
+    }, [config.showBaseplate]);
+
+    useEffect(() => {
+      baseplateRef.current?.updateTheme(config.baseplateTheme);
+    }, [config.baseplateTheme]);
+
+    // React to Graphics, Shadow, GTAO, and Outline settings immediately
+    useEffect(() => {
+      const renderer = rendererRef.current;
+      const composer = composerRef.current;
+      const gtaoPass = gtaoPassRef.current;
+      const keyLight = keyLightRef.current;
+      const mount = mountRef.current;
+
+      if (renderer && composer && mount) {
+        const isSw = isSoftwareGlRef.current;
+        const dpr = window.devicePixelRatio || 1;
+        const nextPr = isSw
+          ? 1
+          : gameSettings.renderScale === 'eco'
+            ? 0.75
+            : gameSettings.renderScale === 'crisp'
+              ? Math.min(dpr, 2)
+              : Math.min(dpr, 1.25);
+
+        renderer.setPixelRatio(nextPr);
+        composer.setPixelRatio(nextPr);
+        const w = Math.max(1, mount.clientWidth);
+        const h = Math.max(1, mount.clientHeight);
+        const aoScale = isSw ? 0.45 : 0.6;
+        gtaoPass?.setSize(
+          Math.max(256, Math.round(w * nextPr * aoScale)),
+          Math.max(256, Math.round(h * nextPr * aoScale))
+        );
+
+        renderer.shadowMap.enabled = !isSw && gameSettings.shadows;
+        if (keyLight) {
+          keyLight.castShadow = !isSw && gameSettings.shadows;
+        }
+      }
+      if (gtaoPass) {
+        gtaoPass.enabled = gameSettings.ambientOcclusion;
+      }
+      if (rigRef.current) {
+        applyOutlineSettings(rigRef.current, configRef.current, gameSettings);
+      }
+    }, [
+      gameSettings.renderScale,
+      gameSettings.shadows,
+      gameSettings.ambientOcclusion,
+      gameSettings.outlineMode,
+      gameSettings.outlineColor,
+      gameSettings.outlineBrightness,
+      gameSettings.outlineThickness,
+    ]);
+
     // Sync avatar textures / rig geometry / props when structural or texture parameters change
     useEffect(() => {
+      if (!didInitialRigSyncRef.current) return;
       syncRigProperties(
         config,
         loadedShirtImage,
@@ -1991,6 +2867,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
     // Lightweight UV / offset / finish sync without rebuilding meshes
     useEffect(() => {
+      if (!didInitialRigSyncRef.current) return;
       syncRigProperties(config, loadedShirtImage, false);
     }, [
       config.showChest,
@@ -2028,7 +2905,7 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
 
     return (
       <div
-        className="relative w-full h-full select-none overflow-hidden bg-[#e8edf3]"
+        className="relative w-full h-full select-none overflow-hidden bg-[#cbe4f9]"
         onDragOver={(e) => {
           e.preventDefault();
           setDragHoveringFile(true);
@@ -2046,13 +2923,13 @@ export const StudioViewport = forwardRef<StudioViewportHandle, StudioViewportPro
         <div ref={mountRef} className="w-full h-full" />
 
         {dragHoveringFile && (
-          <div className="pointer-events-none absolute inset-6 border-2 border-dashed border-emerald-700 rounded-2xl bg-white/80 flex items-center justify-center z-20">
+          <div className="pointer-events-none absolute inset-6 border-2 border-dashed border-emerald-700 rounded-2xl bg-white/85 flex items-center justify-center z-20">
             <div className="text-center space-y-1">
               <p className="text-base font-semibold text-slate-900">
                 Drop Shirt PNG or UV Template
               </p>
               <p className="text-xs text-slate-600">
-                Applies immediately to the 3D avatar and chest-projected spheres
+                Applies immediately to the 3D avatar and chest-projected meshes
               </p>
             </div>
           </div>

@@ -1,6 +1,6 @@
 {
-  "name": "Farming Script Builder",
-  "description": "Interactive feature configurator that dynamically builds modular farming and automation script strings.",
+  "name": "PropRig 3D",
+  "description": "Interactive 3D Roblox-style courtyard park and avatar customization studio with live physics, layered outfits, and full game settings.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

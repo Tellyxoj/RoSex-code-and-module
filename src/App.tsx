@@ -1,15 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera, Check, Redo2, Undo2, UserRound } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  Globe,
+  MessageSquare,
+  Redo2,
+  RotateCcw,
+  Settings,
+  Shirt,
+  Undo2,
+  UserRound,
+  Zap,
+} from 'lucide-react';
 import { ControlDock } from './components/ControlDock';
 import { StudioViewport, StudioViewportHandle } from './components/StudioViewport';
 import { RobloxAvatarLookup } from './components/RobloxAvatarLookup';
+import { MobileControls } from './components/MobileControls';
+import { SettingsModal } from './components/SettingsModal';
+import { WorldSkyPopover } from './components/WorldSkyPopover';
+import { ParkChatBox } from './components/ParkChatBox';
 import {
+  ChatMessage,
   CHEST_PRESETS,
   ChestPresetId,
+  DEFAULT_GAME_SETTINGS,
   DEFAULT_STUDIO_CONFIG,
+  GameSettings,
+  PlayerInputState,
   RobloxAvatarProfile,
   RobloxBodyBundle,
+  sanitizeGameSettings,
+  sanitizeStudioConfig,
   SavedConfigPreset,
   StudioConfig,
 } from './types/studio';
@@ -22,8 +44,10 @@ import {
   RobloxImageCache,
   RobloxMeshCache,
 } from './utils/robloxAssets';
+import { playUiClick, playVoiceChime, unlockAudio } from './utils/soundEngine';
 
 const PRESETS_STORAGE_KEY = 'proprig3d.savedPresets.v1';
+const SETTINGS_STORAGE_KEY = 'proprig3d.gameSettings.v1';
 const MAX_HISTORY = 30;
 const COALESCE_WINDOW_MS = 400;
 
@@ -47,6 +71,18 @@ const PRESET_CONTROLLED_KEYS = new Set<keyof StudioConfig>([
   'jiggle',
 ]);
 
+const MILD_FILTER_WORDS = ['damn', 'hell', 'crap', 'fuck', 'shit', 'bitch', 'asshole'];
+
+function filterChatText(text: string, enabled: boolean): string {
+  if (!enabled) return text;
+  let out = text;
+  for (const word of MILD_FILTER_WORDS) {
+    const re = new RegExp(`\\b${word}\\b`, 'gi');
+    out = out.replace(re, '*'.repeat(word.length));
+  }
+  return out;
+}
+
 function loadSavedPresets(): SavedConfigPreset[] {
   try {
     const raw = window.localStorage.getItem(PRESETS_STORAGE_KEY);
@@ -67,6 +103,16 @@ function loadSavedPresets(): SavedConfigPreset[] {
   }
 }
 
+function loadSavedGameSettings(): GameSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_GAME_SETTINGS;
+    return sanitizeGameSettings(JSON.parse(raw));
+  } catch {
+    return DEFAULT_GAME_SETTINGS;
+  }
+}
+
 export default function App() {
   const [history, setHistory] = useState<ConfigHistoryState>({
     past: [],
@@ -77,9 +123,13 @@ export default function App() {
   const canUndo = history.past.length > 0;
   const canRedo = history.future.length > 0;
 
+  const [gameSettings, setGameSettings] = useState<GameSettings>(loadSavedGameSettings);
   const [savedPresets, setSavedPresets] = useState<SavedConfigPreset[]>(loadSavedPresets);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [worldSkyOpen, setWorldSkyOpen] = useState(false);
+  const [robloxOpen, setRobloxOpen] = useState(false);
   const [loadedShirtImage, setLoadedShirtImage] = useState<HTMLImageElement | null>(null);
   const [robloxImages, setRobloxImages] = useState<RobloxImageCache>({});
   const [robloxMeshes, setRobloxMeshes] = useState<RobloxMeshCache>({});
@@ -87,7 +137,31 @@ export default function App() {
   const [robloxObjModel, setRobloxObjModel] = useState<THREE.Group | null>(null);
   const [snapshotSaved, setSnapshotSaved] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [robloxOpen, setRobloxOpen] = useState(false);
+  const [stats, setStats] = useState<{ fps: number; x: number; y: number; z: number }>({
+    fps: 60,
+    x: 0,
+    y: 0.1,
+    z: 0,
+  });
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'sys-welcome',
+      sender: 'System',
+      text: 'Welcome to Courtyard Park! Walk with WASD/joystick, Space to jump, or open Customize & Settings above.',
+      isSystem: true,
+      timestamp: Date.now(),
+    },
+  ]);
+
+  const playerInputRef = useRef<PlayerInputState>({
+    moveX: 0,
+    moveZ: 0,
+    isSprinting: false,
+    jumpTriggered: false,
+    resetSpawnTriggered: false,
+    shiftLock: DEFAULT_GAME_SETTINGS.shiftLock,
+  });
 
   const viewportRef = useRef<StudioViewportHandle | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
@@ -95,16 +169,45 @@ export default function App() {
   const activeObjectUrlRef = useRef<string | null>(null);
   const lastEditMetaRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
 
+  // Unlock WebAudio on first user gesture
   useEffect(() => {
-    if (!robloxOpen) return;
+    const handleGesture = () => unlockAudio();
+    window.addEventListener('pointerdown', handleGesture, { once: true });
+    window.addEventListener('keydown', handleGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleGesture);
+      window.removeEventListener('keydown', handleGesture);
+    };
+  }, []);
+
+  // Persist GameSettings
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(gameSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [gameSettings]);
+
+  // Close top popovers when clicking outside header
+  useEffect(() => {
+    if (!robloxOpen && !worldSkyOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
         setRobloxOpen(false);
+        setWorldSkyOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [robloxOpen]);
+  }, [robloxOpen, worldSkyOpen]);
+
+  const updateGameSetting = useCallback(
+    <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
+      setGameSettings((prev) => ({ ...prev, [key]: value }));
+    },
+    []
+  );
 
   const commitConfig = useCallback(
     (updater: (prev: StudioConfig) => StudioConfig, coalesceKey?: string) => {
@@ -300,7 +403,9 @@ export default function App() {
           : undefined;
 
     Promise.all([
-      customBodyIds.length > 0 ? loadRobloxBodyBundle({ assetIds: customBodyIds }) : Promise.resolve(null),
+      customBodyIds.length > 0
+        ? loadRobloxBodyBundle({ assetIds: customBodyIds })
+        : Promise.resolve(null),
       preset ? loadRobloxBodyBundle({ preset }) : Promise.resolve(null),
     ]).then(([customBundle, presetBundle]) => {
       if (cancelled) return;
@@ -327,7 +432,7 @@ export default function App() {
     try {
       window.localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(savedPresets));
     } catch {
-      // Ignore storage quota or private browsing write errors
+      // Ignore storage errors
     }
   }, [savedPresets]);
 
@@ -370,10 +475,7 @@ export default function App() {
     (presetId: string) => {
       const found = savedPresets.find((p) => p.id === presetId);
       if (!found) return;
-      const merged: StudioConfig = {
-        ...DEFAULT_STUDIO_CONFIG,
-        ...found.config,
-      };
+      const merged = sanitizeStudioConfig(found.config);
       if (merged.shirtPreset === 'custom' && merged.customShirtUrl?.startsWith('blob:')) {
         if (!loadedShirtImage || merged.customShirtUrl !== activeObjectUrlRef.current) {
           merged.shirtPreset = 'heart';
@@ -462,6 +564,7 @@ export default function App() {
     };
   }, []);
 
+  // Global keyboard shortcuts (Space reserved for jumping in MobileControls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -484,9 +587,14 @@ export default function App() {
 
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((prev) => !prev);
-      } else if (e.code === 'Space') {
-        e.preventDefault();
+      } else if (e.key === 'g' || e.key === 'G') {
+        setSettingsOpen((prev) => !prev);
+      } else if (e.key === 'b' || e.key === 'B') {
         viewportRef.current?.kickPhysics();
+      } else if (e.key === 'Escape') {
+        setSettingsOpen(false);
+        setWorldSkyOpen(false);
+        setRobloxOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -498,7 +606,7 @@ export default function App() {
     if (!dataUrl) return;
     const anchor = document.createElement('a');
     anchor.href = dataUrl;
-    anchor.download = `proprig-3d-${config.rigType}-${config.propMode}.png`;
+    anchor.download = `courtyard-park-${config.rigType}.png`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -518,106 +626,224 @@ export default function App() {
     viewportRef.current?.resetPhysics();
   };
 
+  const handleSendChat = useCallback(
+    (rawText: string) => {
+      const clean = filterChatText(rawText, gameSettings.profanityFilter);
+      const userMsg: ChatMessage = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sender: gameSettings.displayName || 'Player',
+        badge: gameSettings.styleBadge,
+        text: clean,
+        timestamp: Date.now(),
+      };
+      setChatMessages((prev) => [...prev.slice(-28), userMsg]);
+      playVoiceChime(gameSettings);
+
+      if (gameSettings.showOtherPlayers && /\b(hi|hello|hey|park|nice)\b/i.test(clean)) {
+        window.setTimeout(() => {
+          setChatMessages((prev) => [
+            ...prev.slice(-28),
+            {
+              id: `npc-${Date.now()}`,
+              sender: 'Maya',
+              badge: 'Stylist',
+              text: 'Welcome to the courtyard! Check out the fountain or jump pad!',
+              timestamp: Date.now(),
+            },
+          ]);
+        }, 650);
+      }
+    },
+    [gameSettings]
+  );
+
+  const handleStatsUpdate = useCallback(
+    (fps: number, pos: { x: number; y: number; z: number }) => {
+      setStats({ fps, x: pos.x, y: pos.y, z: pos.z });
+    },
+    []
+  );
+
+  const iconBtnClass = (active = false) =>
+    `inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+      active
+        ? 'bg-pink-500 text-white border-pink-400 shadow-sm'
+        : 'bg-[#1c1b2e] text-slate-200 border-[#312f4b] hover:bg-[#272540] hover:text-white'
+    }`;
+
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#e8edf3] text-slate-900">
+    <div className="relative w-screen h-screen overflow-hidden bg-[#cbe4f9] text-slate-100">
       {/* Full-screen 3D WebGL Viewport */}
       <StudioViewport
         ref={viewportRef}
         config={config}
+        gameSettings={gameSettings}
         loadedShirtImage={loadedShirtImage}
         robloxImages={robloxImages}
         robloxMeshes={robloxMeshes}
         robloxBodyBundle={robloxBodyBundle}
         robloxObjModel={robloxObjModel}
         onDropImageFile={handleLoadShirtFile}
+        playerInputRef={playerInputRef}
+        onStatsUpdate={handleStatsUpdate}
       />
 
-      {/* Clean Single-Row Top Bar */}
+      {/* Top-Left Compact Park Chat */}
+      <ParkChatBox
+        visible={gameSettings.showChat}
+        chatEnabled={gameSettings.chatEnabled}
+        messages={chatMessages}
+        onSendMessage={handleSendChat}
+      />
+
+      {/* Top-Right Optional FPS & Park Coordinates HUD */}
+      {gameSettings.showStats && (
+        <div className="pointer-events-none fixed top-14 right-3 z-20 px-2.5 py-1.5 rounded-lg bg-[#141322]/90 border border-[#2d2b44] text-[10px] font-mono text-slate-200 shadow-md">
+          <div>
+            <span className="text-pink-300 font-bold">{stats.fps}</span> FPS · X:{' '}
+            {stats.x.toFixed(1)} Y: {stats.y.toFixed(1)} Z: {stats.z.toFixed(1)}
+          </div>
+        </div>
+      )}
+
+      {/* Clean Top Bar: Icon Cluster + Quick Actions */}
       <header
         ref={headerRef}
-        className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[min(640px,94vw)] pointer-events-none"
+        className="fixed top-2.5 left-1/2 -translate-x-1/2 z-30 w-[min(700px,96vw)] pointer-events-none"
       >
-        <div className="pointer-events-auto flex items-center justify-between gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg shadow-sm">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              style={{ fontFamily: '"Outfit", "Plus Jakarta Sans", sans-serif' }}
-              className="text-xs font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+        <div className="pointer-events-auto flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#141322]/95 border border-[#2d2b44] rounded-xl shadow-xl">
+          {/* Left Game Utility Icon Buttons */}
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => {
+                updateGameSetting('showChat', !gameSettings.showChat);
+                playUiClick(gameSettings);
+              }}
+              title="Toggle Park Chat"
+              aria-label="Toggle Park Chat"
+              className={iconBtnClass(gameSettings.showChat)}
             >
-              PropRig 3D
-            </span>
-            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 tabular-nums truncate">
-              <span>
-                {config.robloxAvatar
-                  ? `@${config.robloxAvatar.user.username}`
-                  : config.bodyType === 'woman'
-                    ? 'Woman'
-                    : config.bodyType === 'womanBlocky'
-                      ? 'Woman Blocky'
-                      : config.bodyType === 'man'
-                        ? 'Man'
-                        : 'Blocky'}{' '}
-                · {config.rigType.toUpperCase()}
+              <MessageSquare className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setWorldSkyOpen(false);
+                setRobloxOpen(false);
+                setSettingsOpen((prev) => !prev);
+                playUiClick(gameSettings);
+              }}
+              title="Settings (G)"
+              aria-label="Open Settings"
+              className={iconBtnClass(settingsOpen)}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRobloxOpen(false);
+                setWorldSkyOpen((prev) => !prev);
+                playUiClick(gameSettings);
+              }}
+              title="Sky, Time of Day & Weather"
+              aria-label="Sky and Weather"
+              className={iconBtnClass(worldSkyOpen)}
+            >
+              <Globe className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDockCollapsed((prev) => !prev);
+                playUiClick(gameSettings);
+              }}
+              title="Customize Avatar & Outfits (H)"
+              aria-label="Customize Avatar"
+              className={iconBtnClass(!dockCollapsed)}
+            >
+              <Shirt className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setWorldSkyOpen(false);
+                setRobloxOpen((prev) => !prev);
+                playUiClick(gameSettings);
+              }}
+              title="Import Roblox Avatar"
+              aria-label="Import Roblox Avatar"
+              className={`inline-flex items-center gap-1 h-8 px-2.5 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                robloxOpen || config.robloxAvatar
+                  ? 'bg-pink-500 text-white border-pink-400'
+                  : 'bg-[#1c1b2e] text-slate-200 border-[#312f4b] hover:bg-[#272540]'
+              }`}
+            >
+              <UserRound className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {config.robloxAvatar ? `@${config.robloxAvatar.user.username}` : 'Roblox'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {config.showChest
-                  ? CHEST_PRESETS.find((p) => p.id === config.chestPreset)?.label ?? 'Custom'
-                  : 'Chest Off'}
-              </span>
-            </div>
+            </button>
           </div>
 
+          {/* Right Action Cluster */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setRobloxOpen((prev) => !prev)}
-              aria-expanded={robloxOpen}
-              title="Import a Roblox avatar by username"
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                robloxOpen || config.robloxAvatar
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
+              onClick={() => viewportRef.current?.resetPlayerToSpawn()}
+              title="Respawn at Plaza (R)"
+              aria-label="Respawn at Plaza"
+              className={iconBtnClass(false)}
             >
-              <UserRound className="w-3 h-3" />
-              <span>
-                {config.robloxAvatar ? `@${config.robloxAvatar.user.username}` : 'Roblox'}
-              </span>
+              <RotateCcw className="w-3.5 h-3.5 text-sky-400" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => viewportRef.current?.kickPhysics()}
+              title="Bounce Physics (B)"
+              className="hidden sm:inline-flex items-center gap-1 h-8 px-2.5 text-[11px] font-medium text-white bg-[#1c1b2e] hover:bg-[#272540] border border-[#312f4b] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5 text-amber-400" />
+              <span>Bounce</span>
             </button>
 
             <button
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              title={`Undo (Ctrl+Z)${canUndo ? ` · ${history.past.length} step${history.past.length === 1 ? '' : 's'}` : ''}`}
+              title="Undo (Ctrl+Z)"
               aria-label="Undo configuration change"
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="inline-flex items-center justify-center w-8 h-8 text-slate-200 bg-[#1c1b2e] border border-[#312f4b] rounded-lg hover:bg-[#272540] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             >
-              <Undo2 className="w-3 h-3" />
-              <span className="hidden sm:inline">Undo</span>
+              <Undo2 className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={handleRedo}
               disabled={!canRedo}
-              title={`Redo (Ctrl+Shift+Z)${canRedo ? ` · ${history.future.length} step${history.future.length === 1 ? '' : 's'}` : ''}`}
+              title="Redo (Ctrl+Shift+Z)"
               aria-label="Redo configuration change"
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="inline-flex items-center justify-center w-8 h-8 text-slate-200 bg-[#1c1b2e] border border-[#312f4b] rounded-lg hover:bg-[#272540] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             >
-              <Redo2 className="w-3 h-3" />
-              <span className="hidden sm:inline">Redo</span>
+              <Redo2 className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={handleSnapshot}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 h-8 px-2.5 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {snapshotSaved ? (
-                <Check className="w-3 h-3" />
+                <Check className="w-3.5 h-3.5" />
               ) : (
-                <Camera className="w-3 h-3" />
+                <Camera className="w-3.5 h-3.5" />
               )}
               <span>{snapshotSaved ? 'Saved' : 'Snap'}</span>
             </button>
@@ -625,10 +851,17 @@ export default function App() {
         </div>
 
         {uploadError && (
-          <div className="pointer-events-auto mt-1.5 mx-auto max-w-sm px-3 py-1.5 bg-white border border-rose-200 rounded-md text-[11px] text-rose-700 text-center shadow-sm">
+          <div className="pointer-events-auto mt-1.5 mx-auto max-w-sm px-3 py-1.5 bg-[#161524] border border-rose-500/50 rounded-md text-[11px] text-rose-300 text-center shadow-md">
             {uploadError}
           </div>
         )}
+
+        <WorldSkyPopover
+          isOpen={worldSkyOpen}
+          settings={gameSettings}
+          onUpdate={updateGameSetting}
+        />
+
         <RobloxAvatarLookup
           isOpen={robloxOpen}
           onClose={() => setRobloxOpen(false)}
@@ -651,7 +884,32 @@ export default function App() {
         }}
       />
 
-      {/* Collapsible Bottom Control Dock */}
+      {/* Mobile & Desktop Player Movement Controls */}
+      {config.showBaseplate && (
+        <MobileControls
+          inputRef={playerInputRef}
+          settings={gameSettings}
+          onResetSpawn={() => viewportRef.current?.resetPlayerToSpawn()}
+          onToggleShiftLock={() =>
+            updateGameSetting('shiftLock', !gameSettings.shiftLock)
+          }
+        />
+      )}
+
+      {/* Gear Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        settings={gameSettings}
+        onUpdate={updateGameSetting}
+        onResetSettings={() => setGameSettings(DEFAULT_GAME_SETTINGS)}
+        onClose={() => setSettingsOpen(false)}
+        onOpenAvatarDock={() => setDockCollapsed(false)}
+        onOpenRobloxImport={() => setRobloxOpen(true)}
+        onRespawn={() => viewportRef.current?.resetPlayerToSpawn()}
+        onResetAvatar={handleResetDefaults}
+      />
+
+      {/* Collapsible Bottom Customization Dock */}
       <ControlDock
         config={config}
         loadedShirtImage={loadedShirtImage}

@@ -28,6 +28,7 @@ export interface ClothingAnchorMetrics {
   leftElbowForearmY: number;
   rightElbowForearmY: number;
   forearmRadius: number;
+  hasSoftBodyBottoms?: boolean;
 }
 
 export interface ClothDeformableMesh {
@@ -46,7 +47,7 @@ export interface Clothing3DHandles {
   drawstringLeft: THREE.Group;
   drawstringRight: THREE.Group;
   cardiganGroup: THREE.Group;
-  lingerieGroup: THREE.Group;
+  camiBowGroup: THREE.Group;
   waistbandGroup: THREE.Group;
   pantCuffLeft: THREE.Mesh;
   pantCuffRight: THREE.Mesh;
@@ -554,53 +555,46 @@ export function buildClothing3DRig(
     config.outerwearPreset === 'oversizedHoodie' ||
     config.outerwearPreset === 'oversizedSweater' ||
     config.outerwearPreset === 'knitCardigan' ||
-    config.outerwearPreset === 'flannel' ||
-    config.outerwearPreset === 'sheerBabydoll';
+    config.outerwearPreset === 'flannel';
   const innerIsOversized =
     config.shirtPreset === 'oversizedHoodie' ||
     config.shirtPreset === 'hoodie' ||
     config.shirtPreset === 'oversizedSweater' ||
     config.shirtPreset === 'knitCardigan' ||
-    config.shirtPreset === 'graphicTee' ||
-    config.shirtPreset === 'sheerBabydoll';
+    config.shirtPreset === 'graphicTee';
   const isOversizedTop = outerIsOversized || innerIsOversized;
   oversizedHemGroup.visible = isOversizedTop;
 
   let oversizedHemDeformable: ClothDeformableMesh | null = null;
   if (isOversizedTop) {
-    const activeHemPreset = outerIsOversized ? config.outerwearPreset : config.shirtPreset;
     const activeHemColor = outerIsOversized
       ? config.outerwearBgColor || '#e9d5ff'
       : config.shirtBgColor || '#fbcfe8';
-    const isBabydoll = activeHemPreset === 'sheerBabydoll';
     const isOpenFront =
       outerIsOversized &&
       (config.outerwearPreset === 'knitCardigan' || config.outerwearPreset === 'flannel');
     const layerRadialMul = outerIsOversized ? 1.05 : 1.0;
-    const hemH = isBabydoll ? 0.86 : 0.66;
+    const hemH = 0.66;
     const hemBuilt = createOversizedHemGeometry(
       rxBase * 0.99 * layerRadialMul,
       rzBase * 1.05 * layerRadialMul,
-      rxBase * (isBabydoll ? 1.48 : 1.18) * layerRadialMul,
-      rzBase * (isBabydoll ? 1.54 : 1.24) * layerRadialMul,
+      rxBase * 1.18 * layerRadialMul,
+      rzBase * 1.24 * layerRadialMul,
       hemH,
       isOpenFront
     );
     const hemMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(activeHemColor),
-      roughness: isBabydoll ? 0.56 : 0.88,
-      sheen: isBabydoll ? 0.8 : 0.4,
-      transparent: isBabydoll,
-      opacity: isBabydoll ? 0.68 : 1.0,
-      depthWrite: !isBabydoll,
+      roughness: 0.88,
+      sheen: 0.4,
       side: THREE.DoubleSide,
     });
     const hemMesh = new THREE.Mesh(hemBuilt.geometry, hemMat);
     hemMesh.position.set(0, -hemH * 0.42, 0);
     hemMesh.renderOrder = outerIsOversized ? 4 : 2;
-    hemMesh.castShadow = !isBabydoll;
+    hemMesh.castShadow = true;
     oversizedHemGroup.add(hemMesh);
-    if (!isBabydoll && !isOpenFront) attachOutline(hemMesh, 0.018);
+    if (!isOpenFront) attachOutline(hemMesh, 0.018);
     oversizedHemDeformable = { mesh: hemMesh, ...hemBuilt };
   }
 
@@ -629,14 +623,14 @@ export function buildClothing3DRig(
       color: new THREE.Color(hoodHex),
       roughness: 0.86,
     });
-    // Folded soft fabric hood resting behind the neck/upper back
-    const hoodFold = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.16, 10, 22, Math.PI * 1.35), hoodMat);
-    hoodFold.rotation.set(Math.PI * 0.34, 0, Math.PI * 0.82);
-    hoodFold.position.set(0, -0.06, outerHasHood ? -0.25 : -0.22);
-    hoodFold.scale.set(1.18, 0.9, 1.18);
+    // Folded soft fabric hood hugging the neck/upper shoulder without colliding with back hair
+    const hoodFold = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.11, 10, 22, Math.PI * 1.24), hoodMat);
+    hoodFold.rotation.set(Math.PI * 0.38, 0, Math.PI * 0.88);
+    hoodFold.position.set(0, -0.03, outerHasHood ? -0.14 : -0.11);
+    hoodFold.scale.set(1.04, 0.82, 0.84);
     hoodFold.castShadow = true;
     hoodGroup.add(hoodFold);
-    attachOutline(hoodFold, 0.018);
+    attachOutline(hoodFold, 0.016);
 
     // Front swinging drawstring cords w/ metal aglets aligned down sternum valley
     const cordColor = isDarkHex(hoodHex) ? 0xf8fafc : 0xffffff;
@@ -705,74 +699,50 @@ export function buildClothing3DRig(
     }
   }
 
-  const lingerieGroup = new THREE.Group();
-  targets.torsoGroup.add(lingerieGroup);
-  const isLingerie =
-    config.shirtPreset === 'laceBralette' ||
-    config.shirtPreset === 'satinCorset' ||
-    config.shirtPreset === 'sheerBabydoll' ||
-    config.shirtPreset === 'strappyHarness' ||
-    config.shirtPreset === 'camisole';
-  lingerieGroup.visible = isLingerie;
-  if (isLingerie) {
+  const camiBowGroup = new THREE.Group();
+  targets.torsoGroup.add(camiBowGroup);
+  const isCamisole = config.shirtPreset === 'camisole';
+  camiBowGroup.visible = isCamisole;
+  if (isCamisole) {
     const uvYToTorsoY = (fyFrac: number) =>
       metrics.torsoCenterY + (0.5 - fyFrac) * metrics.torsoH;
     const sternumZ =
       metrics.chestFrontZ + (metrics.showChest ? 0.095 * Math.min(1.3, metrics.chestScale) : 0.06);
-
-    if (config.shirtPreset === 'strappyHarness') {
-      const ringMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.9 });
-      const oRing = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.02, 10, 20), ringMat);
-      oRing.position.set(0, uvYToTorsoY(0.26), sternumZ);
-      lingerieGroup.add(oRing);
-    } else {
-      const bowCol = isDarkHex(config.shirtBgColor || '#18181b')
-        ? config.accessoryColor || '#f472b6'
-        : '#ffffff';
-      const bowMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(bowCol), roughness: 0.3 });
-      const bow = buildSatinBow3D(bowMat, 1.05);
-      const fyFrac =
-        config.shirtPreset === 'satinCorset'
-          ? 0.29
-          : config.shirtPreset === 'camisole'
-            ? 0.28
-            : config.shirtPreset === 'sheerBabydoll'
-              ? 0.56
-              : 0.52;
-      bow.position.set(0, uvYToTorsoY(fyFrac), sternumZ);
-      lingerieGroup.add(bow);
-    }
+    const bowCol = isDarkHex(config.shirtBgColor || '#18181b')
+      ? config.accessoryColor || '#f472b6'
+      : '#ffffff';
+    const bowMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(bowCol), roughness: 0.3 });
+    const bow = buildSatinBow3D(bowMat, 1.05);
+    bow.position.set(0, uvYToTorsoY(0.28), sternumZ);
+    camiBowGroup.add(bow);
   }
 
-  // 3D Waistband Piping / Belt Lip for Shorts, Jeans, Pants & Lingerie Briefs
+  // 3D Waistband Piping / Belt Lip for Shorts, Jeans & Pants
   const waistbandGroup = new THREE.Group();
   waistbandGroup.position.set(0, metrics.waistY - 0.02, metrics.waistZ);
   targets.torsoGroup.add(waistbandGroup);
   const showWaistband =
-    config.bottomPreset === 'momJeans' ||
-    config.bottomPreset === 'wideLegPants' ||
-    config.bottomPreset === 'pants' ||
-    config.bottomPreset === 'sweats' ||
-    config.bottomPreset === 'dolphinShorts' ||
-    config.bottomPreset === 'shorts' ||
-    config.bottomPreset === 'lacePanties' ||
-    config.bottomPreset === 'garterBriefs';
+    !metrics.hasSoftBodyBottoms &&
+    (config.bottomPreset === 'momJeans' ||
+      config.bottomPreset === 'wideLegPants' ||
+      config.bottomPreset === 'pants' ||
+      config.bottomPreset === 'sweats' ||
+      config.bottomPreset === 'dolphinShorts' ||
+      config.bottomPreset === 'shorts');
   waistbandGroup.visible = showWaistband;
   if (showWaistband) {
-    const isBriefs =
-      config.bottomPreset === 'lacePanties' || config.bottomPreset === 'garterBriefs';
     const isJeans = config.bottomPreset === 'momJeans' || config.bottomPreset === 'pants';
     const wbMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(config.bottomBgColor || '#18181b'),
-      roughness: isBriefs ? 0.38 : 0.8,
+      roughness: 0.8,
       metalness: 0.03,
     });
-    const wbH = isBriefs ? 0.075 : 0.13;
+    const wbH = 0.11;
     const wbMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(rxBase * 0.97, rxBase * 0.99, wbH, 28, 1),
+      new THREE.CylinderGeometry(rxBase * 0.94, rxBase * 0.96, wbH, 28, 1),
       wbMat
     );
-    wbMesh.scale.set(1, 1, (rzBase * 1.02) / rxBase);
+    wbMesh.scale.set(1, 1, (rzBase * 0.96) / rxBase);
     wbMesh.renderOrder = 3;
     waistbandGroup.add(wbMesh);
 
@@ -782,18 +752,8 @@ export function buildClothing3DRig(
         new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.85 })
       );
       btn.rotation.x = Math.PI / 2;
-      btn.position.set(0, 0, rzBase * 1.03);
+      btn.position.set(0, 0, rzBase * 0.98);
       waistbandGroup.add(btn);
-    } else if (isBriefs) {
-      const bowCol = isDarkHex(config.bottomBgColor || '#18181b')
-        ? config.accessoryColor || '#f472b6'
-        : '#ffffff';
-      const bow = buildSatinBow3D(
-        new THREE.MeshStandardMaterial({ color: new THREE.Color(bowCol), roughness: 0.3 }),
-        0.95
-      );
-      bow.position.set(0, 0.01, rzBase * 1.03);
-      waistbandGroup.add(bow);
     }
   }
 
@@ -1065,7 +1025,7 @@ export function buildClothing3DRig(
     drawstringLeft,
     drawstringRight,
     cardiganGroup,
-    lingerieGroup,
+    camiBowGroup,
     waistbandGroup,
     pantCuffLeft,
     pantCuffRight,
@@ -1153,9 +1113,9 @@ function deformClothMesh(
     let assTentZ = 0;
     if (allowBulgeTent && assTentOffset > 0 && bz < 0) {
       const backAng = Math.atan2(bx, -bz);
-      const backBell = Math.exp(-Math.pow(backAng / 0.9, 2));
-      const vertBell = Math.sin(THREE.MathUtils.clamp((t + 0.14) / 0.95, 0, 1) * Math.PI);
-      assTentZ = -assTentOffset * backBell * (0.45 + 0.55 * vertBell);
+      const backBell = Math.exp(-Math.pow(backAng / 0.82, 2));
+      const vertBell = Math.sin(THREE.MathUtils.clamp((t + 0.08) / 0.96, 0, 1) * Math.PI);
+      assTentZ = -assTentOffset * backBell * (0.38 + 0.62 * vertBell);
     }
 
     // Radial outward air flare on jumps/drops + cloth-tug dip during hem-adjust idle

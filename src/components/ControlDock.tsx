@@ -204,7 +204,7 @@ export function ControlDock({
       );
     }
 
-    if (config.cropToChest && config.showChest) {
+    if (config.cropToChest && config.showChest && config.shirtPreset !== 'none') {
       const torsoW =
         config.bodyType === 'blocky' ? 2.0 : config.bodyType === 'man' ? 2.04 : 1.92;
       const torsoH = 2.0;
@@ -273,9 +273,9 @@ export function ControlDock({
               [
                 ['outfits', 'Outfits'],
                 ['body', 'Body & Pose'],
-                ['breasts', 'Breasts'],
-                ['ass', 'Ass'],
-                ['cucumber', 'Cucumber'],
+                ['breasts', 'Chest Fit'],
+                ['ass', 'Glute Fit'],
+                ['cucumber', 'Front Contour'],
                 ['saved', `Saved${savedPresets.length ? ` (${savedPresets.length})` : ''}`],
               ] as const
             ).map(([id, label]) => (
@@ -424,14 +424,15 @@ export function ControlDock({
                             htmlFor="shirt-preset"
                             className="text-[11px] font-medium text-slate-700"
                           >
-                            Base Top / Lingerie
+                            Base Top
                           </label>
                           <input
                             type="color"
                             aria-label="Top Color"
+                            disabled={config.shirtPreset === 'none'}
                             value={config.shirtBgColor}
                             onChange={(e) => onUpdate('shirtBgColor', e.target.value)}
-                            className="h-4 w-6 p-0 bg-white border border-slate-200 rounded cursor-pointer"
+                            className="h-4 w-6 p-0 bg-white border border-slate-200 rounded cursor-pointer disabled:opacity-40"
                             title="Base Top Fabric Color"
                           />
                         </div>
@@ -452,15 +453,9 @@ export function ControlDock({
                           }}
                           className="w-full px-2 py-1 text-[11px] bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-emerald-700"
                         >
+                          <option value="none">Athletic Basewear</option>
                           <optgroup label="Wardrobe Staples">
                             {SHIRT_PRESETS.filter((p) => p.category === 'staples').map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </optgroup>
-                          <optgroup label="Lingerie">
-                            {SHIRT_PRESETS.filter((p) => p.category === 'lingerie').map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.label}
                               </option>
@@ -549,9 +544,10 @@ export function ControlDock({
                           <input
                             type="color"
                             aria-label="Bottoms Color"
+                            disabled={config.bottomPreset === 'none'}
                             value={config.bottomBgColor}
                             onChange={(e) => onUpdate('bottomBgColor', e.target.value)}
-                            className="h-4 w-6 p-0 bg-white border border-slate-200 rounded cursor-pointer"
+                            className="h-4 w-6 p-0 bg-white border border-slate-200 rounded cursor-pointer disabled:opacity-40"
                             title="Bottoms Fabric Color"
                           />
                         </div>
@@ -572,6 +568,7 @@ export function ControlDock({
                           }}
                           className="w-full px-2 py-1 text-[11px] bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-emerald-700"
                         >
+                          <option value="none">Athletic Base Shorts</option>
                           <optgroup label="3D Skirts">
                             {BOTTOM_PRESETS.filter((p) => p.category === 'skirts').map((p) => (
                               <option key={p.id} value={p.id}>
@@ -581,13 +578,6 @@ export function ControlDock({
                           </optgroup>
                           <optgroup label="Shorts, Jeans & Pants">
                             {BOTTOM_PRESETS.filter((p) => p.category === 'pants').map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </optgroup>
-                          <optgroup label="Lingerie Bottoms">
-                            {BOTTOM_PRESETS.filter((p) => p.category === 'lingerie').map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.label}
                               </option>
@@ -607,7 +597,7 @@ export function ControlDock({
                         <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer whitespace-nowrap">
                           <input
                             type="checkbox"
-                            disabled={config.propMode !== 'shirtSync'}
+                            disabled={config.propMode !== 'shirtSync' || config.shirtPreset === 'none'}
                             checked={config.cropToChest}
                             onChange={(e) => onUpdate('cropToChest', e.target.checked)}
                             className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700 disabled:opacity-50"
@@ -617,7 +607,11 @@ export function ControlDock({
                         <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer whitespace-nowrap">
                           <input
                             type="checkbox"
-                            disabled={config.propMode !== 'shirtSync' || !config.cropToChest}
+                            disabled={
+                              config.propMode !== 'shirtSync' ||
+                              config.shirtPreset === 'none' ||
+                              !config.cropToChest
+                            }
                             checked={config.wrapSides}
                             onChange={(e) => onUpdate('wrapSides', e.target.checked)}
                             className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700 disabled:opacity-50"
@@ -1054,7 +1048,7 @@ export function ControlDock({
                     onChange={(e) => onUpdate('showChest', e.target.checked)}
                     className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
                   />
-                  <span>Show Breasts</span>
+                  <span>Show Chest Contour</span>
                 </label>
 
                 <div className="flex flex-wrap items-center gap-1">
@@ -1349,7 +1343,7 @@ export function ControlDock({
                       onChange={(e) => onUpdate('showAss', e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
                     />
-                    <span>Show Ass</span>
+                    <span>Show Glute Contour</span>
                   </label>
 
                   <div className="flex items-center gap-1.5">
@@ -1358,7 +1352,7 @@ export function ControlDock({
                       {(
                         [
                           ['matchBottoms', 'Match Bottoms'],
-                          ['bare', 'Bare Skin'],
+                          ['bare', 'Basewear Fit'],
                         ] as Array<[AssClothMode, string]>
                       ).map(([id, label]) => (
                         <button
@@ -1384,7 +1378,7 @@ export function ControlDock({
                     ? 'Hidden'
                     : config.assClothMode === 'matchBottoms'
                       ? 'Wrapped in active bottoms · Drag to jiggle'
-                      : 'Bare skin · Drag to jiggle'}
+                      : 'Basewear fit · Drag to jiggle'}
                 </span>
               </div>
 
@@ -1534,17 +1528,16 @@ export function ControlDock({
                         onChange={(e) => onUpdate('showCucumber', e.target.checked)}
                         className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
                       />
-                      <span>Show Cucumber</span>
+                      <span>Show Front Contour</span>
                     </label>
 
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-medium text-slate-600">Under Clothes:</span>
+                      <span className="text-[11px] font-medium text-slate-600">Contour Fit:</span>
                       <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md border border-slate-200/70">
                         {(
                           [
-                            ['auto', 'Auto Swap'],
-                            ['bulge', 'Clothed Bulge'],
-                            ['exposed', 'Always Bare'],
+                            ['auto', 'Auto Fit'],
+                            ['bulge', 'Tailored Pouch'],
                           ] as Array<[CucumberBulgeMode, string]>
                         ).map(([id, label]) => (
                           <button
@@ -1568,11 +1561,9 @@ export function ControlDock({
                   <span className="text-[10px] text-slate-500 whitespace-nowrap">
                     {!config.showCucumber
                       ? 'Hidden'
-                      : bulgeActive
-                        ? thighsCovered && config.cucumberBulgeMode === 'auto'
-                          ? 'Showing clothed bulge under bottoms'
-                          : 'Clothed fabric bulge'
-                        : 'Bare textured mode'}
+                      : bulgeActive && thighsCovered
+                        ? 'Tailored clothed fit under bottoms'
+                        : 'Clothed fabric silhouette'}
                   </span>
                 </div>
 
